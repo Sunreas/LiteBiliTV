@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.1.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.1`（versionCode 19，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.2.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.2`（versionCode 20，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,12 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.1（当前）
+### v1.3.2（当前）
+- **起播更快**：ExoPlayer 缓冲参数调优（起播门槛 2500ms→600ms、重缓冲 5000ms→1200ms、缓冲池 50s→30s），1080P 流式起播等待显著缩短，1GB 内存设备更友好。
+- **修复进度条/倒计时不走**：tick 刷新定时器此前只认 MediaPlayer 路径，ExoPlayer 路径（DASH 流式/本地合流）时间轴与倒计时不更新；现两条路径统一刷新（500ms 周期）。
+- **清晰度菜单只列可硬解档位**：高码率版 1080P+/1080P60/4K 等档位若无 H.264(avc1) 轨道（仅 HEVC/AV1），在 ARMv7 低配硬解上必然"缓冲中/失败"，现直接从菜单隐藏（选不到=不会被坑）；只有当视频完全没有 avc1 轨道时才保留原列表兜底。
+
+### v1.3.1
 - **修复"检查更新提示已是最新"**：jsDelivr 主站（cdn.jsdelivr.net）对 update.json 的缓存刷新明显滞后于 fastly 与 raw 通道，1.2.3 的混合逻辑在 update.json 滞后时会误判为最新。现改为**双通道版本比较、谁新用谁**：Releases 的 tag 比 update.json 新时直接采用 Release 资产（版本号取 update.json+1 触发下载）；同时把缓存刷新最快的 fastly 通道调到第一位。语义化版本（1.2.3 < 1.3.0）逐段数值比较。
 - 继承 v1.3.0 全部能力：1080P/4K 边下边播、三级兜底、本地合流兜底模式。
 

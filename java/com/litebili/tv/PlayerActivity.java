@@ -41,6 +41,8 @@ import com.litebili.tv.core.Prefs;
 import com.litebili.tv.core.Ui;
 import com.litebili.tv.core.Utils;
 import com.litebili.tv.core.Video;
+import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.DefaultLoadControl;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackParameters;
@@ -153,7 +155,8 @@ public class PlayerActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (dead) return;
-            if (mp != null && prepared) {
+            // ExoPlayer 路径（DASH 流式 / 本地合流）与 MediaPlayer 路径都要刷新进度
+            if (prepared && (mp != null || exo != null)) {
                 long pos = currentPos();
                 lastPosMs = pos;
                 long total = totalMs();
@@ -993,6 +996,15 @@ public class PlayerActivity extends Activity {
         });
     }
 
+    /** 低延迟缓冲：首段数据到齐即起播（默认 2.5s→0.6s），池上限 30s 兼顾 1GB 内存 */
+    private DefaultLoadControl loadControl() {
+        return new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15000, 30000, 600, 1200)
+                .setTargetBufferBytes(C.LENGTH_UNSET)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+    }
+
     /** ExoPlayer 播放（DASH 流式 / 本地合流 MP4 共用） */
     private void startExo(final MediaSource ms, final long startPos, final String tag) {
         releasePlayer();
@@ -1000,7 +1012,9 @@ public class PlayerActivity extends Activity {
         try {
             exoTag = tag;
             Dbg.log("exo start " + tag + " at=" + startPos);
-            SimpleExoPlayer p = new SimpleExoPlayer.Builder(this).build();
+            SimpleExoPlayer p = new SimpleExoPlayer.Builder(this)
+                    .setLoadControl(loadControl())
+                    .build();
             p.setVideoSurfaceView(surface);
             p.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {

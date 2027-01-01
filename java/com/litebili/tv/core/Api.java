@@ -612,6 +612,18 @@ public class Api {
         if (info.dashVideoUrls.isEmpty() || info.dashAudioUrls.isEmpty()) return null;
 
         // 用 support_formats / accept_description 构建完整清晰度列表（含 1080P/1080P+/4K）
+        // 但只保留本机可硬解的 H.264(avc1) 档位：HEVC/AV1-only 的档位（如高码率版、4K HDR）
+        // 在 ARMv7 低配设备上只会"缓冲中/失败"，列出来选了必失败，不如直接隐藏。
+        // 仅当整个视频没有任何 avc1 轨道时才保留原列表兜底（交给流式失败链处理）。
+        java.util.HashSet<Integer> avcIds = new java.util.HashSet<Integer>();
+        for (int i = 0; i < vids.length(); i++) {
+            JSONObject it = vids.optJSONObject(i);
+            if (it != null && it.optString("codecs", "").startsWith("avc1")) {
+                int id = it.optInt("id", 0);
+                if (id > 0) avcIds.add(id);
+            }
+        }
+        boolean filterMenu = !avcIds.isEmpty();
         JSONArray sf = d.optJSONArray("support_formats");
         JSONArray aq = d.optJSONArray("accept_quality");
         JSONArray ad = d.optJSONArray("accept_description");
@@ -620,7 +632,9 @@ public class Api {
             for (int i = 0; i < sf.length(); i++) {
                 JSONObject it = sf.optJSONObject(i);
                 if (it == null) continue;
-                order.add(new int[]{i, it.optInt("quality", 0)});
+                int qid = it.optInt("quality", 0);
+                if (filterMenu && !avcIds.contains(qid)) continue;
+                order.add(new int[]{i, qid});
             }
             java.util.Collections.sort(order, new java.util.Comparator<int[]>() {
                 @Override public int compare(int[] a, int[] b) { return Integer.compare(b[1], a[1]); }
@@ -635,7 +649,9 @@ public class Api {
             }
         } else if (aq != null) {
             for (int i = 0; i < aq.length(); i++) {
-                info.ids.add(aq.optInt(i));
+                int qid = aq.optInt(i);
+                if (filterMenu && !avcIds.contains(qid)) continue;
+                info.ids.add(qid);
                 info.descs.add(ad != null && i < ad.length() ? ad.optString(i, "") : "");
             }
         }
