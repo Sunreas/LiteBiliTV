@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.2.1.apk`
-- 包名：`com.litebili.tv` ｜ 版本：`1.2.1`（versionCode 15，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.2.2.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.2.2`（versionCode 16，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,11 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.2.1（当前）
+### v1.2.2（当前）
+- **应用内检查更新 + 自动下载安装**：「我的 → 检查更新」读取 GitHub 仓库 `update.json`（jsDelivr / fastly / raw 三通道，国内可达），发现新版本自动用系统下载器下载（免权限、通知栏进度），完成后自动弹出系统安装器（需在系统里允许本应用“安装未知应用”）。
+- 项目与各版本 APK 已同步至 GitHub：https://github.com/Sunreas/LiteBiliTV ，`update.json` 描述最新版本号与 APK 路径（`apk/` 目录）。
+
+### v1.2.1
 - **下载强韧化**：真机诊断显示 B 站 CDN 的 m4s 下载是**间歇性 403**（同一设备 25 分钟内一次成功、一次全线路失败）。现对每个 CDN 候选依次尝试 3 组请求头变体（带 Range+Origin / 仅 Origin / 裸 Referer），全部失败后自动**换一轮新 playurl 地址重试（最多 2 轮）**，每次失败原因（HTTP 403 / 超时 / DNS 等）写入诊断日志并在失败提示中附带，便于精确定位。
 - 诊断日志记录每次合流尝试的 variant、线路数、失败原因摘要与最终可用布局。
 
