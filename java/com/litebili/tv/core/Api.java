@@ -1,5 +1,9 @@
 package com.litebili.tv.core;
 
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.os.Build;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -8,6 +12,7 @@ import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -74,6 +79,40 @@ public class Api {
         String s = p >= 0 ? url.substring(p + 1) : url;
         int d = s.lastIndexOf('.');
         return d > 0 ? s.substring(0, d) : s;
+    }
+
+    private static Boolean hevcHw = null;
+
+    /** 查询本机是否有 HEVC 硬件解码器（如麒麟 hisi）；只查一次并缓存，不依赖 Context */
+    public static synchronized boolean hevcHwSupported() {
+        if (hevcHw != null) return hevcHw;
+        boolean ok = false;
+        if (Build.VERSION.SDK_INT >= 21) {
+            try {
+                MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+                for (MediaCodecInfo info : list.getCodecInfos()) {
+                    if (info.isEncoder()) continue;
+                    boolean hw = Build.VERSION.SDK_INT >= 29
+                            ? info.isHardwareAccelerated()
+                            : !(info.getName().startsWith("OMX.google") || info.getName().startsWith("c2.android"));
+                    if (!hw) continue;
+                    for (String t : info.getSupportedTypes()) {
+                        if ("video/hevc".equalsIgnoreCase(t)) { ok = true; break; }
+                    }
+                    if (ok) break;
+                }
+            } catch (Throwable ignored) { }
+        }
+        hevcHw = ok;
+        return ok;
+    }
+
+    /** 本机可硬解的 DASH 视频编码：H.264 必有；HEVC 仅硬件支持时放开；AV1 始终排除 */
+    private static boolean supportedCodec(String codecs) {
+        if (codecs == null) return false;
+        if (codecs.startsWith("avc1")) return true;
+        if (hevcHwSupported() && (codecs.startsWith("hev1") || codecs.startsWith("hvc1"))) return true;
+        return false;
     }
 
     /** 生成带 WBI 签名的完整 URL */
@@ -553,14 +592,14 @@ public class Api {
         JSONArray aids = dash.optJSONArray("audio");
         if (vids == null || vids.length() == 0 || aids == null || aids.length() == 0) return null;
 
-        // 只选择 H.264(avc1) 视频轨：联发科 9 系列 ARMv7 只支持 H.264 硬解，
-        // HEVC(hvc1/hev1)/AV1(av01) 会被 ExoPlayer 静默丢弃视频轨，
-        // 表现为"有声音黑屏 + real=0x0"。宁可自动降级到可硬解的 720P H.264，
-        // 也绝不把不支持编码的 1080P 当作可播档位返回。
+        // 按本机真实硬解能力选轨：H.264(avc1) 必有；HEVC(hev1/hvc1) 仅在有硬件解码器
+        // （如麒麟 OMX.hisi.video.decoder.hevc）时放开；AV1 始终排除（无硬解会黑屏）。
+        // 同一清晰度下把 H.264 与 HEVC 两轨都作为候选，并按 CDN host 交错排列，
+        // 避免像 solseed.cn 这类单域名整体 403 时把所有备用线路都押死在同一 host。
         int target = -1;
         for (int i = 0; i < vids.length(); i++) {
             JSONObject it = vids.optJSONObject(i);
-            if (it == null || !it.optString("codecs", "").startsWith("avc1")) continue;
+            if (it == null || !supportedCodec(it.optString("codecs", ""))) continue;
             int id = it.optInt("id", 0);
             if (id <= 0 || id > qn) continue;
             if (id > target) target = id;
@@ -571,14 +610,22 @@ public class Api {
         info.dash = true;
         info.quality = target;
         info.timelength = d.optLong("timelength", 0);
-        // 只取目标清晰度的 avc1 视频轨地址
-        for (int i = 0; i < vids.length(); i++) {
-            JSONObject it = vids.optJSONObject(i);
-            if (it == null || it.optInt("id", 0) != target) continue;
-            if (!it.optString("codecs", "").startsWith("avc1")) continue;
-            addUrlCandidates(info.dashVideoUrls, it);
+        // 目标清晰度的全部可硬解轨道（avc1 优先，hevc 次之），按 host 交错
+        ArrayList<String> rawV = new ArrayList<String>();
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < vids.length(); i++) {
+                JSONObject it = vids.optJSONObject(i);
+                if (it == null || it.optInt("id", 0) != target) continue;
+                String codec = it.optString("codecs", "");
+                boolean avc = codec.startsWith("avc1");
+                boolean hevc = codec.startsWith("hev1") || codec.startsWith("hvc1");
+                if (pass == 0 ? !avc : !hevc) continue;
+                addUrlCandidates(rawV, it);
+            }
         }
-        // 音频轨：优先 mp4a.40.2，按码率从高到低
+        info.dashVideoUrls.addAll(interleaveByHost(rawV));
+        // 音频轨：优先 mp4a.40.2，按码率从高到低，同样按 host 交错
+        ArrayList<String> rawA = new ArrayList<String>();
         for (int pass = 0; pass < 2; pass++) {
             ArrayList<JSONObject> cands = new ArrayList<JSONObject>();
             for (int i = 0; i < aids.length(); i++) {
@@ -592,23 +639,21 @@ public class Api {
                     return Long.compare(b.optLong("bandwidth", 0), a.optLong("bandwidth", 0));
                 }
             });
-            for (JSONObject it : cands) addUrlCandidates(info.dashAudioUrls, it);
+            for (JSONObject it : cands) addUrlCandidates(rawA, it);
         }
+        info.dashAudioUrls.addAll(interleaveByHost(rawA));
         if (info.dashVideoUrls.isEmpty() || info.dashAudioUrls.isEmpty()) return null;
 
-        // 用 support_formats / accept_description 构建完整清晰度列表（含 1080P/1080P+/4K）
-        // 但只保留本机可硬解的 H.264(avc1) 档位：HEVC/AV1-only 的档位（如高码率版、4K HDR）
-        // 在 ARMv7 低配设备上只会"缓冲中/失败"，列出来选了必失败，不如直接隐藏。
-        // 仅当整个视频没有任何 avc1 轨道时才保留原列表兜底（交给流式失败链处理）。
-        java.util.HashSet<Integer> avcIds = new java.util.HashSet<Integer>();
+        // 清晰度菜单只保留本机可硬解的档位（AV1-only 或不支持 HEVC 时的 HEVC-only 档位隐藏）
+        java.util.HashSet<Integer> supportedIds = new java.util.HashSet<Integer>();
         for (int i = 0; i < vids.length(); i++) {
             JSONObject it = vids.optJSONObject(i);
-            if (it != null && it.optString("codecs", "").startsWith("avc1")) {
+            if (it != null && supportedCodec(it.optString("codecs", ""))) {
                 int id = it.optInt("id", 0);
-                if (id > 0) avcIds.add(id);
+                if (id > 0) supportedIds.add(id);
             }
         }
-        boolean filterMenu = !avcIds.isEmpty();
+        boolean filterMenu = !supportedIds.isEmpty();
         JSONArray sf = d.optJSONArray("support_formats");
         JSONArray aq = d.optJSONArray("accept_quality");
         JSONArray ad = d.optJSONArray("accept_description");
@@ -618,7 +663,7 @@ public class Api {
                 JSONObject it = sf.optJSONObject(i);
                 if (it == null) continue;
                 int qid = it.optInt("quality", 0);
-                if (filterMenu && !avcIds.contains(qid)) continue;
+                if (filterMenu && !supportedIds.contains(qid)) continue;
                 order.add(new int[]{i, qid});
             }
             java.util.Collections.sort(order, new java.util.Comparator<int[]>() {
@@ -635,12 +680,41 @@ public class Api {
         } else if (aq != null) {
             for (int i = 0; i < aq.length(); i++) {
                 int qid = aq.optInt(i);
-                if (filterMenu && !avcIds.contains(qid)) continue;
+                if (filterMenu && !supportedIds.contains(qid)) continue;
                 info.ids.add(qid);
                 info.descs.add(ad != null && i < ad.length() ? ad.optString(i, "") : "");
             }
         }
         return info;
+    }
+
+    private static String hostOfUrl(String u) {
+        try {
+            int p = u.indexOf("//");
+            if (p < 0) return u;
+            int e = u.indexOf('/', p + 2);
+            return u.substring(p + 2, e > 0 ? e : u.length());
+        } catch (Throwable t) { return u; }
+    }
+
+    /** 按 CDN host 分组后轮询交错：避免连续多条候选全落在同一个整体 403 的节点上 */
+    private static List<String> interleaveByHost(List<String> urls) {
+        LinkedHashMap<String, List<String>> groups = new LinkedHashMap<String, List<String>>();
+        for (String u : urls) {
+            String h = hostOfUrl(u);
+            List<String> g = groups.get(h);
+            if (g == null) { g = new ArrayList<String>(); groups.put(h, g); }
+            g.add(u);
+        }
+        ArrayList<String> out = new ArrayList<String>();
+        boolean added = true;
+        while (added) {
+            added = false;
+            for (List<String> g : groups.values()) {
+                if (!g.isEmpty()) { out.add(g.remove(0)); added = true; }
+            }
+        }
+        return out;
     }
 
     private static void addUrlCandidates(List<String> out, JSONObject stream) {

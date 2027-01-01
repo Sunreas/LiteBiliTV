@@ -69,9 +69,11 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 全屏播放器：系统 MediaPlayer 硬解 HTML5 MP4 线路 + 轻量弹幕层 + 遥控器控制栏。
@@ -101,6 +103,8 @@ public class PlayerActivity extends Activity {
     private int cdnRound = 0;
     /** 流式全部 CDN 候选失败后，重新请求 playurl 换新签名地址重试的轮次 */
     private int streamRetryRound = 0;
+    /** 本次播放中 3 组请求头全 403 的 CDN host：整条域名被拒时立即跳过，不再逐个 backup_url 空转 */
+    private static final Set<String> BAD_HOSTS = new HashSet<String>();
     /** DASH 合流文件专用：ExoPlayer（自带提取器 + MediaCodec），绕开系统 MediaPlayer 兼容性问题 */
     private SimpleExoPlayer exo;
     private long exoStart = 0;
@@ -915,9 +919,15 @@ public class PlayerActivity extends Activity {
         releasePlayer();
         if (dead || dashV.isEmpty() || dashA.isEmpty()) return;
         try {
-            String vu = dashIdx < dashV.size() ? dashV.get(dashIdx) : dashV.get(0);
-            String au = dashIdx < dashA.size() ? dashA.get(dashIdx) : dashA.get(0);
-            Dbg.log("exo dash start cand=" + dashIdx + " v=" + hostOf(vu) + " a=" + hostOf(au) + " at=" + startPos);
+            String vu = dashV.get(dashIdx % dashV.size());
+            String vh = hostOf(vu);
+            String au = dashA.get(dashIdx % dashA.size());
+            // 音视频优先走同一个 CDN host：减少跨线路 403 概率与额外 TCP/TLS 握手
+            for (String a : dashA) {
+                if (hostOf(a).equals(vh) && !BAD_HOSTS.contains(vh)) { au = a; break; }
+            }
+            Dbg.log("exo dash start cand=" + dashIdx + "/" + dashV.size()
+                    + " v=" + vh + " a=" + hostOf(au) + " at=" + startPos);
             DataSource.Factory f = dashHttpFactory();
             ProgressiveMediaSource vms = new ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory())
                     .createMediaSource(MediaItem.fromUri(Uri.parse(vu)));
@@ -952,9 +962,14 @@ public class PlayerActivity extends Activity {
         @Override public long open(DataSpec dataSpec) throws HttpDataSourceException {
             IOException last = null;
             String host = hostOf(dataSpec.uri.toString());
+            if (BAD_HOSTS.contains(host)) {
+                throw new HttpDataSourceException("CDN host blocked " + host, dataSpec,
+                        HttpDataSourceException.TYPE_OPEN);
+            }
             String videoRef = bvid.isEmpty() ? Http.REFERER
                     : "https://www.bilibili.com/video/" + bvid + "/";
             String[] refs = { videoRef, Http.REFERER, Http.REFERER };
+            int forbidden = 0;
             for (int v = 0; v < 3; v++) {
                 clearAllRequestProperties();
                 setRequestProperty("Referer", refs[v]);
@@ -967,6 +982,7 @@ public class PlayerActivity extends Activity {
                 } catch (HttpDataSource.InvalidResponseCodeException e) {
                     last = e;
                     Dbg.log("exo cdn HTTP " + e.responseCode + " v" + v + " " + host);
+                    if (e.responseCode == 403) forbidden++;
                     if (e.responseCode == 404 || e.responseCode == 410) throw e;
                 } catch (HttpDataSourceException e) {
                     last = e;
@@ -977,6 +993,10 @@ public class PlayerActivity extends Activity {
                 }
                 try { close(); } catch (Throwable ignored) { }
                 if (v < 2) try { Thread.sleep(120); } catch (InterruptedException ignored) { }
+            }
+            if (forbidden == 3) {
+                BAD_HOSTS.add(host);
+                Dbg.log("exo cdn host blocked (3x403) " + host);
             }
             if (last instanceof HttpDataSourceException) throw (HttpDataSourceException) last;
             throw new HttpDataSourceException("CDN 请求失败", last, dataSpec,
@@ -1078,9 +1098,13 @@ public class PlayerActivity extends Activity {
             exoTag = tag;
             Dbg.log("exo start " + tag + " at=" + startPos);
             DefaultTrackSelector ts = new DefaultTrackSelector(this);
-            ts.setParameters(new DefaultTrackSelector.ParametersBuilder(this)
-                    .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
-                    .build());
+            DefaultTrackSelector.ParametersBuilder tsb = new DefaultTrackSelector.ParametersBuilder(this);
+            if (Api.hevcHwSupported()) {
+                tsb.setPreferredVideoMimeTypes(MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H265);
+            } else {
+                tsb.setPreferredVideoMimeType(MimeTypes.VIDEO_H264);
+            }
+            ts.setParameters(tsb.build());
             SimpleExoPlayer p = new SimpleExoPlayer.Builder(this)
                     .setTrackSelector(ts)
                     .setLoadControl(loadControl())
@@ -1788,6 +1812,7 @@ public class PlayerActivity extends Activity {
         fallbackTried = 0;
         urlAttempt = 0;
         streamRetryRound = 0;
+        BAD_HOSTS.clear();
         requestQn = Prefs.quality() == 0 ? 80 : Prefs.quality();
         curQn = 0;
         pages.clear();

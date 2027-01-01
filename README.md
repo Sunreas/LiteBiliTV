@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.5.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.5`（versionCode 23，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.6.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.6`（versionCode 24，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,15 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.5（当前）
+### v1.3.6（当前）
+- **按日志实证修复 1080P+ 全线路 403**：真机（VYG-AL00 / 麒麟 / Android 16）诊断显示 `OMX.hisi.video.decoder.hevc hw=true`，而 v1.3.4 起写死「只选 H.264」会把 HEVC 档位全部砍掉，导致 `qn=116` 只剩 `dashV=3` 且全指向同一 `upos-lcdn-cqgl01.solseed.cn`，整域名 403 后 3 组请求头都救不回来。
+  1. **按设备真实硬解能力动态选轨**：查询 `MediaCodecList` 是否有 HEVC 硬件解码器——有则放开 `hev1/hvc1`（1080P+/4K 高码率档可播），无则只保留 `avc1`；AV1 始终排除（无硬解会声音黑屏）；
+  2. **同清晰度下把 H.264 与 HEVC 两轨都纳入候选池**，并**按 CDN host 分组轮询交错**，避免多条备用线路全压在同一个 403 域名上；
+  3. **自动拉黑整域名 403 的 host**：某 host 连续 3 组请求头全 403 即加入 `BAD_HOSTS`，后续候选直接跳过，不再逐个 backup_url 空转；
+  4. 音视频优先选同一 CDN host，减少跨线路失败与握手开销；ExoPlayer 轨道偏好改为 `video/avc + video/hevc`（有 HEVC 硬解时）。
+- 继承 v1.3.5 全部能力：3 组请求头变体重试、刷新 playurl 再流式重试一轮、黑屏看门狗、边下边播、进度条正常。
+
+### v1.3.5
 - **根治「流式线路不稳，已切换完整下载」频繁出现**：对比真机验证过的 `Mp4Muxer.openStream` 与 ExoPlayer 流式数据源后发现，前者对同一 CDN URL 轮换 **3 组防盗链请求头**（UA + Referer + Origin + Range 等组合）重试，后者只发一组头、**一次 403 就判整条 CDN 死亡**，导致 9 条候选迅速耗尽并退回完整下载。
   1. 新增 `RetryHttpDataSource`：把 3 组请求头变体（具体视频页 Referer / 首页 Referer / 带不带 Origin / Cache-Control）移植到 ExoPlayer 流式层，403/5xx 在组内自动重试，失败才换下一条 CDN；每次状态码与线路写入播放诊断日志；
   2. 全部 CDN 候选失败时，先**重新请求 playurl 换新签名地址再流式试一轮**（最多 1 轮），两轮都失败才进入完整下载兜底；

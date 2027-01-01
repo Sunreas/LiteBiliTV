@@ -1,6 +1,6 @@
 {
-  "versionCode": 23,
-  "versionName": "1.3.5",
-  "notes": "根治流式线路不稳频繁回退完整下载：ExoPlayer 移植 3 组防盗链请求头变体重试 + 全部候选失败时刷新 playurl 再流式重试一轮",
-  "apk": "apk/LiteBiliTV-1.3.5.apk"
+  "versionCode": 24,
+  "versionName": "1.3.6",
+  "notes": "按真机解码能力动态放开 HEVC 硬解 + 候选按 CDN host 交错 + 自动拉黑整域名 403 的 host，修复 1080P+ 全线路 403",
+  "apk": "apk/LiteBiliTV-1.3.6.apk"
 }
