@@ -114,8 +114,8 @@ public class MineScreen extends BaseScreen {
         rows.addRow("播放诊断", "解码能力/日志", new Runnable() {
             @Override public void run() { act.push(new DiagScreen(act), "播放诊断"); }
         });
-        rows.addRow("关于与帮助", "v1.1.0", new Runnable() {
-            @Override public void run() { act.push(new InfoScreen(act), "关于与帮助"); }
+        rows.addRow("更新日志", "GitHub Releases", new Runnable() {
+            @Override public void run() { act.push(new ChangelogScreen(act), "更新日志"); }
         });
 
         refreshUser();

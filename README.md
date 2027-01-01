@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.8.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.8`（versionCode 26，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.9.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.9`（versionCode 27，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,11 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.8（当前）
+### v1.3.9（当前）
+- 修复 ExoPlayer 视频比例拉伸：不再把 `SurfaceView` 固定铺满全屏，按真实视频宽高比（含像素比 SAR）自动计算并居中 SurfaceView 尺寸，竖屏手机视频、4:3 视频均以黑边等比完整显示，不再横向拉宽；新增「比例」控制按钮，可在「适应 / 拉伸 / 填满」间一键切换。
+- 「我的」中的「关于与帮助」改为「更新日志」（原静态说明页移除）：实时从 GitHub Releases API 拉取每个版本的发布说明与发布日期，自动标注「最新 / 当前版本」，每条版本卡片支持遥控器焦点滚动；GitHub API 受限时自动回退仓库 README 更新记录，底部可一键刷新。
+
+### v1.3.8
 - 参考 BLBL 源码定位并实证 403 根因：B 站 CDN WAF 按 **User-Agent** 封禁 TV/Android WebView UA（实测 40 个 host 中旧 TV UA 25 个 403；换 PC 浏览器 UA 后 50 个 host 首包与中段 Range 均 49/50 通过、0 个 403）。
 - 媒体 CDN 请求（ExoPlayer 流式、Mp4Muxer 合流下载、MediaPlayer MP4）统一改用 PC 浏览器 UA（Chrome/116 Win64），请求头对齐 BLBL `cdnOkHttp`：`Referer + Accept-Encoding: identity`，不带 Cookie，Origin 仅作备选变体。
 - 移植 BLBL `CdnFailoverDataSource`：在单次 `open()` 内按同一轨道的 `base_url + backup_url` 做保留字节位置的故障切换，记住可用线路下标；不同编码轨按整组切换，修复跨轨道切坏流、`cand=7/6` 越界错乱与频繁重建播放器。

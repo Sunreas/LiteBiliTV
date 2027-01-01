@@ -97,6 +97,11 @@ public class PlayerActivity extends Activity {
     private boolean dead = false, prepared = false, pausedForRestart = false;
     private Mp4Muxer.Cancel muxCancel;
     private int realW = 0, realH = 0;
+    /** 像素宽高比（SAR），一般 1.0；按真实显示宽高 = realW * realSar : realH 计算 */
+    private float realSar = 1f;
+    /** 画面比例模式：0=自动适应（完整显示不拉伸，默认） 1=拉伸全屏 2=裁切填满 */
+    private int scaleMode = 0;
+    private TextView btnScale;
     /** 本机可用的合流布局（0 faststart+elst / 1 faststart / 2 faststart 无ctts / 3 moov-at-end） */
     private int muxVariant = 0;
     /** CDN 抖动重试轮次（下载全部线路失败后换新地址重试） */
@@ -319,6 +324,12 @@ public class PlayerActivity extends Activity {
             }
         });
         root.addView(surface, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b,
+                                                 int ol, int ot, int or, int ob) {
+                applyVideoScale();
+            }
+        });
 
         danmaku = new DanmakuView(this);
         root.addView(danmaku, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -384,6 +395,12 @@ public class PlayerActivity extends Activity {
         btnRew = makeBtn("-10s", new Runnable() { @Override public void run() { seekBy(-SEEK_STEP); } });
         btnFwd = makeBtn("+10s", new Runnable() { @Override public void run() { seekBy(SEEK_STEP); } });
         btnQuality = makeBtn("清晰度", new Runnable() { @Override public void run() { openQualityPanel(); } });
+        btnScale = makeBtn("比例:适应", new Runnable() { @Override public void run() {
+            scaleMode = (scaleMode + 1) % 3;
+            updateScaleBtn();
+            applyVideoScale();
+            showOsd("画面比例：" + scaleModeLabel());
+        } });
         btnSpeed = makeBtn("倍速", new Runnable() { @Override public void run() { openSpeedPanel(); } });
         btnDm = makeBtn("弹幕", new Runnable() { @Override public void run() { openDmPanel(); } });
         btnEpisodes = makeBtn("选集", new Runnable() { @Override public void run() { openEpisodesPanel(); } });
@@ -393,7 +410,7 @@ public class PlayerActivity extends Activity {
         btnFav = makeBtn("收藏", new Runnable() { @Override public void run() { doFav(); } });
 
         btnRow.addView(btnPlay); btnRow.addView(btnRew); btnRow.addView(btnFwd);
-        btnRow.addView(btnQuality); btnRow.addView(btnSpeed); btnRow.addView(btnDm);
+        btnRow.addView(btnQuality); btnRow.addView(btnScale); btnRow.addView(btnSpeed); btnRow.addView(btnDm);
         btnRow.addView(btnEpisodes); btnRow.addView(btnRelated);
         btnRow.addView(btnLike); btnRow.addView(btnCoin); btnRow.addView(btnFav);
         hs.addView(btnRow, new HorizontalScrollView.LayoutParams(HorizontalScrollView.LayoutParams.WRAP_CONTENT, HorizontalScrollView.LayoutParams.WRAP_CONTENT));
@@ -904,6 +921,9 @@ public class PlayerActivity extends Activity {
             });
             p.setOnVideoSizeChangedListener(new MediaPlayer.OnVideoSizeChangedListener() {
                 @Override public void onVideoSizeChanged(MediaPlayer m, int w, int h) {
+                    if (w > 0 && h > 0) realSar = 1f;
+                    realW = w; realH = h;
+                    applyVideoScale();
                     if (dead || m != mp) return;
                     realW = w; realH = h;
                     Dbg.log("videoSize=" + w + "x" + h + " qn=" + curQn);
@@ -1169,7 +1189,11 @@ public class PlayerActivity extends Activity {
                         showBuffering(false);
                         long dur = exo.getDuration();
                         VideoSize vsz = exo.getVideoSize();
-                        if (vsz.width > 0) { realW = vsz.width; realH = vsz.height; }
+                        if (vsz.width > 0) {
+                            realW = vsz.width; realH = vsz.height;
+                            if (vsz.pixelWidthHeightRatio > 0) realSar = vsz.pixelWidthHeightRatio;
+                            applyVideoScale();
+                        }
                         Dbg.log("exo ready dur=" + dur + " real=" + realW + "x" + realH
                                 + " qn=" + curQn + " tag=" + exoTag);
                         if (dur > 0) segmentDur = dur;
@@ -1209,6 +1233,8 @@ public class PlayerActivity extends Activity {
 
                 @Override public void onVideoSizeChanged(VideoSize vs) {
                     realW = vs.width; realH = vs.height;
+                    if (vs.pixelWidthHeightRatio > 0) realSar = vs.pixelWidthHeightRatio;
+                    applyVideoScale();
                     if (realW > 0 && realH > 0) {
                         H.removeCallbacks(videoCheck);
                         Dbg.log("exo videoSize=" + realW + "x" + realH + " qn=" + curQn);
@@ -1243,6 +1269,7 @@ public class PlayerActivity extends Activity {
             int dur = mp.getDuration();
             int vw = mp.getVideoWidth(), vh = mp.getVideoHeight();
             if (vw > 0) { realW = vw; realH = vh; }
+            applyVideoScale();
             Dbg.log("prepared dur=" + dur + " real=" + realW + "x" + realH + " qn=" + curQn);
             // 直接把"实际解码分辨率"显示出来，验证是否真的播到了所选清晰度
             showOsd(realW + "x" + realH + " · " + qualityLabel(curQn));
@@ -1402,6 +1429,8 @@ public class PlayerActivity extends Activity {
         H.removeCallbacks(videoCheck);
         realW = 0;
         realH = 0;
+        realSar = 1f;
+        applyVideoScale();
         SimpleExoPlayer e = exo;
         exo = null;
         prepared = false;
@@ -1640,6 +1669,37 @@ public class PlayerActivity extends Activity {
         Mp4Muxer.Cancel c = muxCancel;
         muxCancel = null;
         if (c != null) c.cancel();
+    }
+
+    /** 按当前比例模式与视频真实宽高比调整 SurfaceView 尺寸并居中，避免竖屏/4:3 被拉满变形 */
+    private void applyVideoScale() {
+        if (surface == null || root == null) return;
+        int cw = root.getWidth(), ch = root.getHeight();
+        if (cw <= 0 || ch <= 0) return;
+        FrameLayout.LayoutParams lp;
+        if (realW <= 0 || realH <= 0 || scaleMode == 1) {
+            lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+        } else {
+            float vw = realW * (realSar > 0 ? realSar : 1f);
+            float vh = realH;
+            float s = scaleMode == 2
+                    ? Math.max((float) cw / vw, (float) ch / vh)
+                    : Math.min((float) cw / vw, (float) ch / vh);
+            int w = Math.max(1, Math.round(vw * s));
+            int h = Math.max(1, Math.round(vh * s));
+            lp = new FrameLayout.LayoutParams(w, h, Gravity.CENTER);
+        }
+        surface.setLayoutParams(lp);
+    }
+
+    private String scaleModeLabel() {
+        return scaleMode == 0 ? "自动适应" : (scaleMode == 1 ? "拉伸全屏" : "裁切填满");
+    }
+
+    private void updateScaleBtn() {
+        if (btnScale == null) return;
+        btnScale.setText("比例:" + (scaleMode == 0 ? "适应" : (scaleMode == 1 ? "拉伸" : "填满")));
     }
 
     private void showOsd(String text) {
