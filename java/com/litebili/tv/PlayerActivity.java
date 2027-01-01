@@ -47,8 +47,11 @@ import com.google.android.exoplayer2.PlaybackParameters;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory;
+import com.google.android.exoplayer2.source.MergingMediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.upstream.DataSource;
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
 import com.google.android.exoplayer2.upstream.FileDataSource;
 import com.google.android.exoplayer2.video.VideoSize;
 import com.litebili.tv.ui.DanmakuView;
@@ -92,6 +95,15 @@ public class PlayerActivity extends Activity {
     /** DASH 合流文件专用：ExoPlayer（自带提取器 + MediaCodec），绕开系统 MediaPlayer 兼容性问题 */
     private SimpleExoPlayer exo;
     private long exoStart = 0;
+    /** 当前 ExoPlayer 播放的内容类型：dash=流式 DASH / local=本地合流 MP4 / 其他=直链（不经 ExoPlayer） */
+    private String exoTag = "";
+    /** DASH 流式播放：视频/音频候选 CDN 与当前候选下标 */
+    private boolean dashStream = false;
+    private int dashIdx = 0;
+    /** 流式播放失败后是否已回退到"下载+本地合流"模式 */
+    private boolean muxFallbackTried = false;
+    private final List<String> dashV = new ArrayList<String>();
+    private final List<String> dashA = new ArrayList<String>();
     private final List<Api.PageInfo> pages = new ArrayList<Api.PageInfo>();
     private final List<Integer> qIds = new ArrayList<Integer>();
     private final List<String> qDescs = new ArrayList<String>();
@@ -630,78 +642,63 @@ public class PlayerActivity extends Activity {
     }
 
     private void applyPlayInfo(Api.PlayInfo p) {
-        // 新视频的 1080P/4K 只有 DASH 音视频分流：本地低内存合成为单个 MP4 后再交给硬解播放器
+        // 新视频的 1080P/4K 只有 DASH 音视频分流：优先直接把两条流交给 ExoPlayer
+        // 边下边播（fMP4 分片天然支持流式播放），秒开，不再等整片下载；
+        // 流式失败自动回退到"下载 + 本地合流"兜底模式。
         if (p.dash) {
-            final int gen = playGen;
-            final Api.PlayInfo src = p;
-            final Mp4Muxer.Cancel c = new Mp4Muxer.Cancel();
-            muxCancel = c;
-            final String qName = qualityLabel(src.quality);
-            Log.i("LiteBili", "DASH mux start qn=" + src.quality + " v=" + src.dashVideoUrls.size()
-                    + " a=" + src.dashAudioUrls.size() + " variant=" + muxVariant);
-            Dbg.log("mux start qn=" + src.quality + " variant=" + muxVariant
-                    + " v=" + src.dashVideoUrls.size() + " a=" + src.dashAudioUrls.size());
-            showBufferingText("正在准备 " + qName + " 画面…");
-            showBuffering(true);
-            final long t0 = System.currentTimeMillis();
-            final int mvar = muxVariant;
-            Core.asyncLong(() -> Mp4Muxer.mux(this, src.dashVideoUrls, src.dashAudioUrls,
-                    bvid + "_" + cid + "_" + src.quality, c, bytes -> {
-                        long sec = Math.max(1, (System.currentTimeMillis() - t0) / 1000);
-                        final int mb = (int) (bytes / (1024 * 1024));
-                        final String rate = String.format(Locale.US, "%.1f", mb / (float) sec);
-                        Core.ui(() -> {
-                            if (dead || gen != playGen) return;
-                            buffering.setText("正在准备 " + qName + " 画面…已缓存 " + mb + " MB（" + rate + " MB/s）");
-                        });
-                    }, src.timelength, mvar), new Core.Done<Mp4Muxer.Result>() {
-                @Override public void ok(Mp4Muxer.Result r) {
-                    if (muxCancel == c) muxCancel = null;
-                    if (dead || gen != playGen) return;
-                    Log.i("LiteBili", "DASH mux ok file=" + r.file.getAbsolutePath()
-                            + " size=" + r.file.length() + " cache=" + r.fromCache);
-                    Dbg.log("mux ok size=" + r.file.length() + " cache=" + r.fromCache + " qn=" + src.quality);
-                    cdnRound = 0;
-                    if (r.fromCache) showBufferingText("正在打开 " + qName + " 画面…");
-                    Api.PlayInfo local = new Api.PlayInfo();
-                    local.quality = src.quality;
-                    local.timelength = src.timelength;
-                    local.ids.addAll(src.ids);
-                    local.descs.addAll(src.descs);
-                    local.urls.add(r.file.getAbsolutePath());
-                    local.backupUrls.add("");
-                    applyPlayInfo(local);
-                }
-            }, new Core.Fail() {
-                @Override public void fail(String msg) {
-                    if (muxCancel == c) muxCancel = null;
-                    if (dead || gen != playGen || "已取消".equals(msg)) return;
-                    Log.e("LiteBili", "DASH mux fail: " + msg);
-                    Dbg.log("mux fail: " + msg);
-                    // CDN 防盗链是间歇性的：换一轮新地址再试（最多 2 轮）
-                    if (msg.startsWith("所有视频线路均不可用") && cdnRound < 2) {
-                        cdnRound++;
-                        final int gen2 = playGen;
-                        Dbg.log("cdn retry round " + cdnRound);
-                        H.postDelayed(new Runnable() {
-                            @Override public void run() {
-                                if (!dead && gen2 == playGen) loadPlayurl();
-                            }
-                        }, 1500);
-                        return;
-                    }
-                    Ui.toast(PlayerActivity.this, "高清线路准备失败：" + msg
-                            + (requestQn > 64 ? "，已切换 720P" : ""));
-                    if (requestQn > 64) {
-                        requestQn = 64;
-                        loadPlayurl();
+            dashStream = true;
+            muxFallbackTried = false;
+            cdnRound = 0;
+            dashV.clear();
+            dashV.addAll(p.dashVideoUrls);
+            dashA.clear();
+            dashA.addAll(p.dashAudioUrls);
+            dashIdx = 0;
+            int wantQn = requestQn;
+            durls.clear();
+            backups.clear();
+            qIds.clear();
+            qDescs.clear();
+            qIds.addAll(p.ids);
+            qDescs.addAll(p.descs);
+            curQn = p.quality > 0 ? p.quality : (qIds.contains(wantQn) ? wantQn : 0);
+            timelengthMs = p.timelength;
+            durlIdx = 0;
+            durlOffsetMs = 0;
+            urlAttempt = 0;
+            fallbackTried = 0;
+            completed = false;
+            prepared = false;
+
+            updateQualityLabel(false);
+            if (wantQn > curQn && curQn > 0 && Prefs.quality() != 0) {
+                final String wantL = qualityLabel(wantQn);
+                final String gotL = qualityLabel(curQn);
+                Core.async(() -> Api.nav(), d -> {
+                    if (dead) return;
+                    boolean srvLogin = d.optBoolean("isLogin", false);
+                    if (Api.isLogin() && !srvLogin) {
+                        Api.logout();
+                        Ui.toast(this, "登录状态已过期，请重新扫码登录后再选 " + wantL);
+                    } else if (srvLogin) {
+                        Ui.toast(this, "该视频/账号当前最高可用 " + gotL + "，" + wantL + " 暂不可用");
                     } else {
-                        showError("无法准备播放文件：" + msg, true);
+                        Ui.toast(this, wantL + " 需登录或大会员，当前以 " + gotL + " 播放");
                     }
-                }
-            });
+                }, e -> Ui.toast(this, "当前以 " + gotL + " 播放，" + wantL + " 暂不可用"));
+            }
+
+            long total = totalMs();
+            long start = startAtMs;
+            if (total > 0 && start > total - 4000) start = 0;
+            if (start < 0) start = 0;
+            startAtMs = start;
+            lastPosMs = start;
+            Dbg.log("dash stream qn=" + curQn + " v=" + dashV.size() + " a=" + dashA.size());
+            preparePlayer(start, 0);
             return;
         }
+        dashStream = false;
         int wantQn = requestQn;
         durls.clear();
         backups.clear();
@@ -805,6 +802,8 @@ public class PlayerActivity extends Activity {
     private void preparePlayer(long startPos, int attempt) {
         releasePlayer();
         if (dead) return;
+        // DASH 流式播放：直接把视频/音频两条 fMP4 流交给 ExoPlayer，边下边播
+        if (dashStream) { startExoDash(startPos); return; }
         if (durls.isEmpty()) { showError("没有可用的视频地址", true); return; }
         if (durlIdx >= durls.size()) durlIdx = 0;
         if (!surfaceReady || surfaceHolder == null) {
@@ -820,7 +819,13 @@ public class PlayerActivity extends Activity {
                 ? backups.get(durlIdx) : durls.get(durlIdx);
         // DASH 合流的本地文件走 ExoPlayer（自带 MP4 提取器 + MediaCodec），
         // 彻底绕开部分厂商 MediaPlayer 对我们合流文件的兼容性问题
-        if (url.startsWith("/")) { startExo(url, startPos); return; }
+        if (url.startsWith("/")) {
+            MediaSource msrc = new ProgressiveMediaSource.Factory(
+                    new FileDataSource.Factory(), new DefaultExtractorsFactory())
+                    .createMediaSource(MediaItem.fromUri(Uri.fromFile(new java.io.File(url))));
+            startExo(msrc, startPos, "local");
+            return;
+        }
         MediaPlayer p = null;
         try {
             p = new MediaPlayer();
@@ -881,15 +886,120 @@ public class PlayerActivity extends Activity {
         }
     }
 
-    /** ExoPlayer 播放本地合流 MP4（仅 DASH 路径使用） */
-    private void startExo(final String path, final long startPos) {
+    /** DASH 流式播放：视频 + 音频两条 fMP4 流用 MergingMediaSource 合并，边下边播、秒开 */
+    private void startExoDash(final long startPos) {
+        releasePlayer();
+        if (dead || dashV.isEmpty() || dashA.isEmpty()) return;
+        try {
+            String vu = dashIdx < dashV.size() ? dashV.get(dashIdx) : dashV.get(0);
+            String au = dashIdx < dashA.size() ? dashA.get(dashIdx) : dashA.get(0);
+            Dbg.log("exo dash start cand=" + dashIdx + " v=" + hostOf(vu) + " a=" + hostOf(au) + " at=" + startPos);
+            DataSource.Factory f = dashHttpFactory();
+            ProgressiveMediaSource vms = new ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory())
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(vu)));
+            ProgressiveMediaSource ams = new ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory())
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(au)));
+            startExo(new MergingMediaSource(vms, ams), startPos, "dash");
+        } catch (Throwable t) {
+            Dbg.log("exo dash setup fail " + t);
+            onMpError(-100, 0);
+        }
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String s = url.startsWith("http") ? url.substring(url.indexOf("//") + 2) : url;
+            return s.substring(0, s.indexOf('/'));
+        } catch (Throwable t) { return "?"; }
+    }
+
+    /** DASH CDN 请求头：必须带 UA + Referer，否则防盗链 403；允许 http/https 重定向 */
+    private DataSource.Factory dashHttpFactory() {
+        Map<String, String> hdr = new HashMap<String, String>();
+        hdr.put("Referer", "https://www.bilibili.com/");
+        hdr.put("Origin", "https://www.bilibili.com");
+        hdr.put("Accept", "*/*");
+        return new DefaultHttpDataSource.Factory()
+                .setUserAgent(Http.UA)
+                .setDefaultRequestProperties(hdr)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(10000)
+                .setReadTimeoutMs(30000);
+    }
+
+    /** 流式失败兜底：下载两条流并本地合流为单个 MP4（慢但最可靠） */
+    private void startMuxFallback() {
+        final int gen = playGen;
+        final int qn = curQn;
+        final String qName = qualityLabel(qn);
+        final Mp4Muxer.Cancel c = new Mp4Muxer.Cancel();
+        muxCancel = c;
+        Log.i("LiteBili", "DASH mux fallback qn=" + qn + " variant=" + muxVariant);
+        Dbg.log("mux fallback start qn=" + qn + " variant=" + muxVariant);
+        showBufferingText("正在准备 " + qName + " 画面…（流式线路不稳，已切换完整下载）");
+        showBuffering(true);
+        final long t0 = System.currentTimeMillis();
+        final int mvar = muxVariant;
+        Core.asyncLong(() -> Mp4Muxer.mux(this, dashV, dashA,
+                bvid + "_" + cid + "_" + qn, c, bytes -> {
+                    long sec = Math.max(1, (System.currentTimeMillis() - t0) / 1000);
+                    final int mb = (int) (bytes / (1024 * 1024));
+                    final String rate = String.format(Locale.US, "%.1f", mb / (float) sec);
+                    Core.ui(() -> {
+                        if (dead || gen != playGen) return;
+                        buffering.setText("正在准备 " + qName + " 画面…已缓存 " + mb + " MB（" + rate + " MB/s）");
+                    });
+                }, timelengthMs, mvar), new Core.Done<Mp4Muxer.Result>() {
+            @Override public void ok(Mp4Muxer.Result r) {
+                if (muxCancel == c) muxCancel = null;
+                if (dead || gen != playGen) return;
+                Log.i("LiteBili", "DASH mux ok file=" + r.file.getAbsolutePath()
+                        + " size=" + r.file.length() + " cache=" + r.fromCache);
+                Dbg.log("mux ok size=" + r.file.length() + " cache=" + r.fromCache + " qn=" + qn);
+                cdnRound = 0;
+                Api.PlayInfo local = new Api.PlayInfo();
+                local.quality = qn;
+                local.timelength = timelengthMs;
+                local.ids.addAll(qIds);
+                local.descs.addAll(qDescs);
+                local.urls.add(r.file.getAbsolutePath());
+                applyPlayInfo(local);
+            }
+        }, new Core.Fail() {
+            @Override public void fail(String msg) {
+                if (muxCancel == c) muxCancel = null;
+                if (dead || gen != playGen || "已取消".equals(msg)) return;
+                Log.e("LiteBili", "DASH mux fail: " + msg);
+                Dbg.log("mux fail: " + msg);
+                // CDN 防盗链是间歇性的：换一轮新地址再试（最多 2 轮）
+                if (msg.startsWith("所有视频线路均不可用") && cdnRound < 2) {
+                    cdnRound++;
+                    final int gen2 = playGen;
+                    Dbg.log("cdn retry round " + cdnRound);
+                    H.postDelayed(() -> {
+                        if (!dead && gen2 == playGen) loadPlayurl();
+                    }, 1500);
+                    return;
+                }
+                Ui.toast(PlayerActivity.this, "高清线路准备失败：" + msg
+                        + (requestQn > 64 ? "，已切换 720P" : ""));
+                if (requestQn > 64) {
+                    requestQn = 64;
+                    loadPlayurl();
+                } else {
+                    showError("无法准备播放文件：" + msg, true);
+                }
+            }
+        });
+    }
+
+    /** ExoPlayer 播放（DASH 流式 / 本地合流 MP4 共用） */
+    private void startExo(final MediaSource ms, final long startPos, final String tag) {
         releasePlayer();
         if (dead) return;
         try {
-            Dbg.log("exo start " + path + " at=" + startPos);
-            MediaSource ms = new ProgressiveMediaSource.Factory(
-                    new FileDataSource.Factory(), new DefaultExtractorsFactory())
-                    .createMediaSource(MediaItem.fromUri(Uri.fromFile(new java.io.File(path))));
+            exoTag = tag;
+            Dbg.log("exo start " + tag + " at=" + startPos);
             SimpleExoPlayer p = new SimpleExoPlayer.Builder(this).build();
             p.setVideoSurfaceView(surface);
             p.addListener(new Player.Listener() {
@@ -914,7 +1024,7 @@ public class PlayerActivity extends Activity {
                         updateProgress(currentPos(), totalMs());
                         danmaku.setPlayState(currentPos(), true);
                         saveHistory(currentPos() / 1000, false);
-                        Prefs.putInt("mux_variant", muxVariant);
+                        if ("local".equals(tag)) Prefs.putInt("mux_variant", muxVariant);
                         if (!ctrlVisible) showCtrl(true, true); else resetHideTimer();
                     } else if (state == Player.STATE_ENDED) {
                         onMpCompletion();
@@ -1020,6 +1130,24 @@ public class PlayerActivity extends Activity {
         releasePlayer();
         showBuffering(false);
         if (dead || errorShowing) return;
+        // DASH 流式播放出错：先换下一条 CDN 候选，候选用尽再回退"下载+本地合流"，
+        // 兜底合流也失败才走清晰度降级
+        if (dashStream && !dashV.isEmpty() && !dashA.isEmpty()) {
+            int cands = Math.max(dashV.size(), dashA.size());
+            if (dashIdx + 1 < cands) {
+                dashIdx++;
+                Dbg.log("dash stream fail -> next cdn candidate " + (dashIdx + 1) + "/" + cands);
+                startAtMs = Math.max(0, lastPosMs);
+                preparePlayer(Math.max(0, lastPosMs), 0);
+                return;
+            }
+            if (!muxFallbackTried) {
+                muxFallbackTried = true;
+                dashStream = false;
+                startMuxFallback();
+                return;
+            }
+        }
         // 本地合流文件被本机提取器拒绝时，先换一种 MP4 布局重试（自适配不同硬解厂商），
         // 全部布局失败才走清晰度降级
         String curUrl = durlIdx < durls.size() ? durls.get(durlIdx) : "";
