@@ -117,6 +117,9 @@ public class PlayerActivity extends Activity {
     private boolean muxFallbackTried = false;
     private final List<String> dashV = new ArrayList<String>();
     private final List<String> dashA = new ArrayList<String>();
+    /** 按单条轨道分组的候选 URL 列表（同组内字节偏移一致，可在组内做位置保持故障切换） */
+    private final List<List<String>> dashVG = new ArrayList<List<String>>();
+    private final List<List<String>> dashAG = new ArrayList<List<String>>();
     private final List<Api.PageInfo> pages = new ArrayList<Api.PageInfo>();
     private final List<Integer> qIds = new ArrayList<Integer>();
     private final List<String> qDescs = new ArrayList<String>();
@@ -638,6 +641,7 @@ public class PlayerActivity extends Activity {
     private void loadPlayurl() {
         if (cid == 0) return;
         cancelMux();
+        BAD_HOSTS.clear();
         final String reqBvid = bvid;
         final long reqCid = cid;
         int cap = deviceMaxQn();
@@ -677,10 +681,16 @@ public class PlayerActivity extends Activity {
             dashStream = true;
             muxFallbackTried = false;
             cdnRound = 0;
+            dashVG.clear();
+            dashVG.addAll(p.dashVideoGroups);
+            dashAG.clear();
+            dashAG.addAll(p.dashAudioGroups);
+            if (dashVG.isEmpty() && !p.dashVideoUrls.isEmpty()) dashVG.add(p.dashVideoUrls);
+            if (dashAG.isEmpty() && !p.dashAudioUrls.isEmpty()) dashAG.add(p.dashAudioUrls);
             dashV.clear();
-            dashV.addAll(p.dashVideoUrls);
+            if (!dashVG.isEmpty()) dashV.addAll(dashVG.get(0));
             dashA.clear();
-            dashA.addAll(p.dashAudioUrls);
+            if (!dashAG.isEmpty()) dashA.addAll(dashAG.get(0));
             dashIdx = 0;
             int wantQn = requestQn;
             durls.clear();
@@ -861,7 +871,7 @@ public class PlayerActivity extends Activity {
             p.setDisplay(surfaceHolder);
             Map<String, String> headers = new HashMap<String, String>();
             headers.put("Referer", "https://www.bilibili.com/");
-            headers.put("User-Agent", Http.UA);
+            headers.put("User-Agent", Http.CDN_UA);
             if (url.startsWith("/")) p.setDataSource(url);
             else p.setDataSource(this, Uri.parse(url), headers);
             p.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT);
@@ -917,22 +927,23 @@ public class PlayerActivity extends Activity {
     /** DASH 流式播放：视频 + 音频两条 fMP4 流用 MergingMediaSource 合并，边下边播、秒开 */
     private void startExoDash(final long startPos) {
         releasePlayer();
-        if (dead || dashV.isEmpty() || dashA.isEmpty()) return;
+        if (dead || dashVG.isEmpty() || dashAG.isEmpty()) return;
         try {
-            String vu = dashV.get(dashIdx % dashV.size());
-            String vh = hostOf(vu);
-            String au = dashA.get(dashIdx % dashA.size());
-            // 音视频优先走同一个 CDN host：减少跨线路 403 概率与额外 TCP/TLS 握手
-            for (String a : dashA) {
-                if (hostOf(a).equals(vh) && !BAD_HOSTS.contains(vh)) { au = a; break; }
-            }
-            Dbg.log("exo dash start cand=" + dashIdx + "/" + dashV.size()
-                    + " v=" + vh + " a=" + hostOf(au) + " at=" + startPos);
-            DataSource.Factory f = dashHttpFactory();
-            ProgressiveMediaSource vms = new ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory())
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(vu)));
-            ProgressiveMediaSource ams = new ProgressiveMediaSource.Factory(f, new DefaultExtractorsFactory())
-                    .createMediaSource(MediaItem.fromUri(Uri.parse(au)));
+            if (dashIdx >= dashVG.size()) dashIdx = 0;
+            final List<String> vCands = dashVG.get(dashIdx);
+            final List<String> aCands = dashAG.get(0);
+            Dbg.log("exo dash start vgrp=" + (dashIdx + 1) + "/" + dashVG.size()
+                    + " vUrls=" + vCands.size() + " aUrls=" + aCands.size()
+                    + " v0=" + hostOf(vCands.get(0)) + " a0=" + hostOf(aCands.get(0)) + " at=" + startPos);
+            // 参考 BLBL CdnFailoverState：同一轨道多个实例共享首选线路下标，后续 Range 请求直连可用节点
+            final int[] vPref = new int[1];
+            final int[] aPref = new int[1];
+            DataSource.Factory vf = dashHttpFactory(vCands, "v", vPref);
+            DataSource.Factory af = dashHttpFactory(aCands, "a", aPref);
+            ProgressiveMediaSource vms = new ProgressiveMediaSource.Factory(vf, new DefaultExtractorsFactory())
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(vCands.get(0))));
+            ProgressiveMediaSource ams = new ProgressiveMediaSource.Factory(af, new DefaultExtractorsFactory())
+                    .createMediaSource(MediaItem.fromUri(Uri.parse(aCands.get(0))));
             startExo(new MergingMediaSource(vms, ams), startPos, "dash");
         } catch (Throwable t) {
             Dbg.log("exo dash setup fail " + t);
@@ -948,68 +959,105 @@ public class PlayerActivity extends Activity {
     }
 
     /**
-     * 流式 DASH 数据源：移植 Mp4Muxer 已真机验证的 3 组防盗链请求头变体。
-     * B 站 edge CDN 的 403 是间歇性的，同一 URL 换一组头往往就能通；
-     * 原 DefaultHttpDataSource 一次 403 即放弃整条线路，导致 9 条候选快速耗尽、
-     * 频繁退回"完整下载"提示。现在每次 open 先在组内重试，失败才换下一条 CDN。
+     * 移植 BLBL CdnFailoverDataSource 设计：
+     * 在单次 open() 内部直接遍历"同一轨道"的全部候选 URL（dataSpec 只替换 uri，保留 position/length），
+     * 成功一个就记住下标供后续 Range 使用；不再每 403 一次就销毁重建整台 ExoPlayer。
+     * 请求头使用 BLBL 验证的 PC 浏览器 UA（super 的 userAgent）+ Referer + Accept-Encoding: identity，
+     * 不带 Cookie；v0 不带 Origin，v1 带 Origin 兜底。
      */
-    private static final class RetryHttpDataSource extends DefaultHttpDataSource {
-        private final String bvid;
-        RetryHttpDataSource(String bvid) {
-            super(Http.UA, 8000, 20000, true, new HttpDataSource.RequestProperties());
-            this.bvid = bvid;
+    private static final class CdnFailoverDataSource extends DefaultHttpDataSource {
+        private final List<String> candidates;
+        private final String tag;
+        private final int[] pref;
+
+        CdnFailoverDataSource(List<String> candidates, String tag, int[] pref) {
+            super(Http.CDN_UA, 6000, 15000, true, new HttpDataSource.RequestProperties());
+            this.candidates = candidates;
+            this.tag = tag;
+            this.pref = pref;
         }
+
         @Override public long open(DataSpec dataSpec) throws HttpDataSourceException {
             IOException last = null;
-            String host = hostOf(dataSpec.uri.toString());
-            if (BAD_HOSTS.contains(host)) {
-                throw new HttpDataSourceException("CDN host blocked " + host, dataSpec,
-                        HttpDataSourceException.TYPE_OPEN);
-            }
-            // 请求头与已真机验证可下载 m4s 的 Mp4Muxer.openStream 对齐，
-            // 并增加登录态 Cookie 变体（高清晰度 1080P+/4K 流可能校验登录态）
-            String ck = Http.cookieHeader();
-            String videoRef = bvid.isEmpty() ? Http.REFERER
-                    : "https://www.bilibili.com/video/" + bvid + "/";
-            int forbidden = 0;
-            for (int v = 0; v < 4; v++) {
-                clearAllRequestProperties();
-                setRequestProperty("Referer", v == 1 ? videoRef : Http.REFERER);
-                setRequestProperty("Accept", "*/*");
-                if (v < 2 && ck != null) setRequestProperty("Cookie", ck);
-                if (v != 2) setRequestProperty("Origin", "https://www.bilibili.com");
-                try {
-                    return super.open(dataSpec);
-                } catch (HttpDataSource.InvalidResponseCodeException e) {
-                    last = e;
-                    Dbg.log("exo cdn HTTP " + e.responseCode + " v" + v
-                            + (v < 2 ? "+ck" : "-ck") + " " + host);
-                    if (e.responseCode == 403) forbidden++;
-                    if (e.responseCode == 404 || e.responseCode == 410) throw e;
-                } catch (HttpDataSourceException e) {
-                    last = e;
-                    Dbg.log("exo cdn fail v" + v + " " + host + " " + e.getClass().getSimpleName());
-                } catch (IOException e) {
-                    last = e;
-                    Dbg.log("exo cdn io v" + v + " " + host + " " + e.getClass().getSimpleName());
+            int n = candidates.size();
+            if (n == 0) throw new HttpDataSourceException("empty candidates", dataSpec, HttpDataSourceException.TYPE_OPEN);
+            int start = ((pref[0] % n) + n) % n;
+            // 第一遍优先跳过被 403 拉黑的 host；若全被拉黑（例如误伤），仍允许重试，绝不无日志秒抛异常
+            for (int pass = 0; pass < 2; pass++) {
+                int nonBad = 0;
+                for (String u : candidates) if (!BAD_HOSTS.contains(hostOf(u))) nonBad++;
+                if (pass == 0 && nonBad == 0) continue;
+                for (int step = 0; step < n; step++) {
+                    int idx = (start + step) % n;
+                    String url = candidates.get(idx);
+                    String host = hostOf(url);
+                    // pass 0 先试未拉黑 host；pass 1 只补试被拉黑的 host（若全被拉黑则 pass 0 已全试过）
+                    if (pass == 0 && nonBad > 0 && BAD_HOSTS.contains(host)) continue;
+                    if (pass == 1 && nonBad > 0 && !BAD_HOSTS.contains(host)) continue;
+                    int forbidden = 0;
+                    for (int v = 0; v < 2; v++) {
+                        clearAllRequestProperties();
+                        setRequestProperty("Referer", Http.REFERER);
+                        setRequestProperty("Accept", "*/*");
+                        if (v == 1) setRequestProperty("Origin", "https://www.bilibili.com");
+                        try {
+                            DataSpec spec = dataSpec.buildUpon().setUri(Uri.parse(url)).build();
+                            long opened = super.open(spec);
+                            pref[0] = idx;
+                            if (step == 0 && v == 0 && pass == 0) {
+                                Dbg.log("exo " + tag + " open ok " + host);
+                            } else {
+                                Dbg.log("exo " + tag + " failover ok cand=" + idx + " v" + v + " " + host);
+                            }
+                            return opened;
+                        } catch (HttpDataSource.InvalidResponseCodeException e) {
+                            last = e;
+                            Dbg.log("exo cdn HTTP " + e.responseCode + " " + tag + " v" + v + " " + host);
+                            if (e.responseCode == 403) {
+                                forbidden++;
+                                if (v == 0) continue; // 换一组头再试一次
+                            }
+                            if (forbidden >= 2) BAD_HOSTS.add(host);
+                            try { close(); } catch (Throwable ignored) { }
+                            if (v == 0 && e.responseCode != 403) break;
+                            if (v == 0) continue;
+                            break; // 非 403 直接换下一条；两组 403 也换下一条
+                        } catch (HttpDataSourceException e) {
+                            last = e;
+                            Dbg.log("exo cdn io " + tag + " " + host + " " + causeDesc(e));
+                            try { close(); } catch (Throwable ignored) { }
+                            break; // 连接超时/拒绝/重置：立即换下一条候选 URL
+                        } catch (IOException e) {
+                            last = e;
+                            Dbg.log("exo cdn io2 " + tag + " " + host + " " + e.getClass().getSimpleName());
+                            try { close(); } catch (Throwable ignored) { }
+                            break;
+                        }
+                    }
                 }
-                try { close(); } catch (Throwable ignored) { }
-                if (v < 3) try { Thread.sleep(120); } catch (InterruptedException ignored) { }
             }
-            if (forbidden == 4) {
-                BAD_HOSTS.add(host);
-                Dbg.log("exo cdn host blocked (4x403) " + host);
-            }
+            Dbg.log("exo " + tag + " ALL " + n + " urls failed last=" + causeDesc(last));
             if (last instanceof HttpDataSourceException) throw (HttpDataSourceException) last;
-            throw new HttpDataSourceException("CDN 请求失败", last, dataSpec,
+            throw new HttpDataSourceException("CDN 请求全部失败", last, dataSpec,
                     HttpDataSourceException.TYPE_OPEN);
         }
     }
 
-    private DataSource.Factory dashHttpFactory() {
+    private static String causeDesc(Throwable e) {
+        if (e == null) return "null";
+        String s = e.getClass().getSimpleName();
+        if (e instanceof HttpDataSource.InvalidResponseCodeException) {
+            s += "(" + ((HttpDataSource.InvalidResponseCodeException) e).responseCode + ")";
+        } else if (e.getCause() != null) {
+            s += "(" + e.getCause().getClass().getSimpleName() + ")";
+        }
+        return s;
+    }
+
+    private DataSource.Factory dashHttpFactory(final List<String> candidates, final String tag, final int[] pref) {
         return new HttpDataSource.Factory() {
             @Override public HttpDataSource createDataSource() {
-                return new RetryHttpDataSource(bvid);
+                return new CdnFailoverDataSource(candidates, tag, pref);
             }
             @Override public HttpDataSource.Factory setDefaultRequestProperties(Map<String, String> props) {
                 return this;
@@ -1148,7 +1196,14 @@ public class PlayerActivity extends Activity {
                 }
 
                 @Override public void onPlayerError(PlaybackException e) {
-                    Dbg.log("exo error code=" + e.errorCode + " " + e.getMessage());
+                    StringBuilder sb = new StringBuilder("exo error code=").append(e.errorCode)
+                            .append(" ").append(e.getMessage());
+                    Throwable c = e.getCause();
+                    for (int depth = 0; c != null && depth < 6; depth++) {
+                        sb.append(" <- ").append(causeDesc(c));
+                        c = c.getCause();
+                    }
+                    Dbg.log(sb.toString());
                     onMpError(1, 0);
                 }
 
@@ -1275,11 +1330,11 @@ public class PlayerActivity extends Activity {
         }
         // DASH 流式播放出错：先换下一条 CDN 候选，候选用尽再回退"下载+本地合流"，
         // 兜底合流也失败才走清晰度降级
-        if (dashStream && !dashV.isEmpty() && !dashA.isEmpty()) {
-            int cands = Math.max(dashV.size(), dashA.size());
+        if (dashStream && !dashVG.isEmpty() && !dashAG.isEmpty()) {
+            int cands = dashVG.size();
             if (dashIdx + 1 < cands) {
                 dashIdx++;
-                Dbg.log("dash stream fail -> next cdn candidate " + (dashIdx + 1) + "/" + cands);
+                Dbg.log("dash stream fail -> next video track group " + (dashIdx + 1) + "/" + cands);
                 startAtMs = Math.max(0, lastPosMs);
                 preparePlayer(Math.max(0, lastPosMs), 0);
                 return;

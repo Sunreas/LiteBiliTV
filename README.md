@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.7.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.7`（versionCode 25，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.8.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.8`（versionCode 26，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,13 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.7（当前）
+### v1.3.8（当前）
+- 参考 BLBL 源码定位并实证 403 根因：B 站 CDN WAF 按 **User-Agent** 封禁 TV/Android WebView UA（实测 40 个 host 中旧 TV UA 25 个 403；换 PC 浏览器 UA 后 50 个 host 首包与中段 Range 均 49/50 通过、0 个 403）。
+- 媒体 CDN 请求（ExoPlayer 流式、Mp4Muxer 合流下载、MediaPlayer MP4）统一改用 PC 浏览器 UA（Chrome/116 Win64），请求头对齐 BLBL `cdnOkHttp`：`Referer + Accept-Encoding: identity`，不带 Cookie，Origin 仅作备选变体。
+- 移植 BLBL `CdnFailoverDataSource`：在单次 `open()` 内按同一轨道的 `base_url + backup_url` 做保留字节位置的故障切换，记住可用线路下标；不同编码轨按整组切换，修复跨轨道切坏流、`cand=7/6` 越界错乱与频繁重建播放器。
+- 403 的 host 自动拉黑并在 `open()` 内跳过，全失败再补试拉黑节点；播放诊断补充成功线路 `open ok` 日志与 `onPlayerError` 完整根因链，不再只报笼统 `code=2001`。
+
+### v1.3.7
 - **继续收窄 CDN 全 403 根因**：v1.3.6 日志显示 host 交错与 `BAD_HOSTS` 拉黑已生效，但换到 `upos-sz-mirrorcosb.bilivideo.com` 后 3 组请求头仍全 403，说明不是单个域名问题，而是请求本身被 CDN 系统性拒绝。
   1. **流式与合流两条链路都补上登录态 Cookie 变体**：此前请求 playurl 带 `SESSDATA` 等 Cookie，但请求 CDN 流时从未带过；高清晰度（1080P+/4K，如 qn=116）流可能校验登录态。现 4 组变体中前 2 组带 `Cookie + Origin`（首页/视频页 Referer），后 2 组不带 Cookie 兜底，请求头与已验证可下载 m4s 的链路对齐；
   2. **刷新 playurl 时交替 `fnval=4048` / `fnval=16`**：实测两者分配到的 CDN 线路不同，避免反复拿到同一批被拒节点；

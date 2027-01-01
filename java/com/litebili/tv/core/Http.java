@@ -23,6 +23,12 @@ import java.util.zip.InflaterInputStream;
  */
 public class Http {
     public static final String UA = "Mozilla/5.0 (Linux; Android 9; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0.4430.0 Safari/537.36";
+    /**
+     * 媒体 CDN 专用 PC 浏览器 UA（参考 BLBL AppPrefs.DEFAULT_UA 的注释与实现）。
+     * 实测 B 站 CDN WAF 会按 UA 拦截 Android/TV WebView UA：50 个 host 中 TV UA 约 1/3 可用，
+     * 而 PC 浏览器 UA 首包与 Range 请求均 49/50 通过、0 个 403。
+     */
+    public static final String CDN_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36";
     public static final String REFERER = "https://www.bilibili.com/";
 
     private static final LinkedHashMap<String, String> COOKIES = new LinkedHashMap<String, String>();

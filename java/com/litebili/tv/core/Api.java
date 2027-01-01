@@ -213,6 +213,9 @@ public class Api {
         public boolean dash;
         public final List<String> dashVideoUrls = new ArrayList<String>();
         public final List<String> dashAudioUrls = new ArrayList<String>();
+        /** 按"单条轨道"分组的候选 URL（同组内全部是同一文件的 base_url + backup_url，字节偏移一致，可安全按 Range 故障切换） */
+        public final List<List<String>> dashVideoGroups = new ArrayList<List<String>>();
+        public final List<List<String>> dashAudioGroups = new ArrayList<List<String>>();
     }
 
     // ---------------- 解析辅助 ----------------
@@ -612,8 +615,10 @@ public class Api {
         info.dash = true;
         info.quality = target;
         info.timelength = d.optLong("timelength", 0);
-        // 目标清晰度的全部可硬解轨道（avc1 优先，hevc 次之），按 host 交错
-        ArrayList<String> rawV = new ArrayList<String>();
+        // 按"单条轨道"分组候选 URL（参考 BLBL videoUrlCandidates/audioUrlCandidates）：
+        // 同一组内的 URL 全部指向同一个文件（字节偏移一致），故障切换不会切到另一条编码轨；
+        // 不同轨道之间用组索引 dashIdx 整组切换（ExoPlayer 重新从头读 init segment）。
+        ArrayList<String> flatV = new ArrayList<String>();
         for (int pass = 0; pass < 2; pass++) {
             for (int i = 0; i < vids.length(); i++) {
                 JSONObject it = vids.optJSONObject(i);
@@ -622,12 +627,18 @@ public class Api {
                 boolean avc = codec.startsWith("avc1");
                 boolean hevc = codec.startsWith("hev1") || codec.startsWith("hvc1");
                 if (pass == 0 ? !avc : !hevc) continue;
-                addUrlCandidates(rawV, it);
+                ArrayList<String> trackUrls = new ArrayList<String>();
+                addUrlCandidates(trackUrls, it);
+                List<String> grp = interleaveByHost(trackUrls);
+                if (!grp.isEmpty()) {
+                    info.dashVideoGroups.add(grp);
+                    flatV.addAll(grp);
+                }
             }
         }
-        info.dashVideoUrls.addAll(interleaveByHost(rawV));
-        // 音频轨：优先 mp4a.40.2，按码率从高到低，同样按 host 交错
-        ArrayList<String> rawA = new ArrayList<String>();
+        info.dashVideoUrls.addAll(flatV);
+        // 音频轨：优先 mp4a.40.2，按码率从高到低，每条音轨独立一组
+        ArrayList<String> flatA = new ArrayList<String>();
         for (int pass = 0; pass < 2; pass++) {
             ArrayList<JSONObject> cands = new ArrayList<JSONObject>();
             for (int i = 0; i < aids.length(); i++) {
@@ -641,9 +652,17 @@ public class Api {
                     return Long.compare(b.optLong("bandwidth", 0), a.optLong("bandwidth", 0));
                 }
             });
-            for (JSONObject it : cands) addUrlCandidates(rawA, it);
+            for (JSONObject it : cands) {
+                ArrayList<String> trackUrls = new ArrayList<String>();
+                addUrlCandidates(trackUrls, it);
+                List<String> grp = interleaveByHost(trackUrls);
+                if (!grp.isEmpty()) {
+                    info.dashAudioGroups.add(grp);
+                    flatA.addAll(grp);
+                }
+            }
         }
-        info.dashAudioUrls.addAll(interleaveByHost(rawA));
+        info.dashAudioUrls.addAll(flatA);
         if (info.dashVideoUrls.isEmpty() || info.dashAudioUrls.isEmpty()) return null;
 
         // 清晰度菜单只保留本机可硬解的档位（AV1-only 或不支持 HEVC 时的 HEVC-only 档位隐藏）
