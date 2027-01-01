@@ -1,6 +1,6 @@
 {
-  "versionCode": 24,
-  "versionName": "1.3.6",
-  "notes": "按真机解码能力动态放开 HEVC 硬解 + 候选按 CDN host 交错 + 自动拉黑整域名 403 的 host，修复 1080P+ 全线路 403",
-  "apk": "apk/LiteBiliTV-1.3.6.apk"
+  "versionCode": 25,
+  "versionName": "1.3.7",
+  "notes": "流式与合流链路补登录态 Cookie 变体 + 刷新 playurl 交替 fnval=4048/16 换 CDN 线路 + 多域名 403 时提示网络风控",
+  "apk": "apk/LiteBiliTV-1.3.7.apk"
 }

@@ -251,7 +251,8 @@ public final class Mp4Muxer {
             host = url.substring(p + 2, e > 0 ? e : url.length());
         }
         IOException last = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
+        String ck = Http.cookieHeader();
+        for (int attempt = 0; attempt < 4; attempt++) {
             checkCancel(cancel);
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setConnectTimeout(8000);
@@ -262,6 +263,8 @@ public final class Mp4Muxer {
             conn.setRequestProperty("User-Agent", Http.UA);
             conn.setRequestProperty("Referer", Http.REFERER);
             conn.setRequestProperty("Accept", "*/*");
+            // 与流式链路一致：高清晰度流可能需要登录态 Cookie；后两组不带 Cookie 兜底
+            if (attempt < 2 && ck != null) conn.setRequestProperty("Cookie", ck);
             if (attempt != 2) conn.setRequestProperty("Origin", "https://www.bilibili.com");
             if (attempt == 0) conn.setRequestProperty("Range", "bytes=0-");
             int code;

@@ -966,22 +966,24 @@ public class PlayerActivity extends Activity {
                 throw new HttpDataSourceException("CDN host blocked " + host, dataSpec,
                         HttpDataSourceException.TYPE_OPEN);
             }
+            // 请求头与已真机验证可下载 m4s 的 Mp4Muxer.openStream 对齐，
+            // 并增加登录态 Cookie 变体（高清晰度 1080P+/4K 流可能校验登录态）
+            String ck = Http.cookieHeader();
             String videoRef = bvid.isEmpty() ? Http.REFERER
                     : "https://www.bilibili.com/video/" + bvid + "/";
-            String[] refs = { videoRef, Http.REFERER, Http.REFERER };
             int forbidden = 0;
-            for (int v = 0; v < 3; v++) {
+            for (int v = 0; v < 4; v++) {
                 clearAllRequestProperties();
-                setRequestProperty("Referer", refs[v]);
+                setRequestProperty("Referer", v == 1 ? videoRef : Http.REFERER);
                 setRequestProperty("Accept", "*/*");
-                setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+                if (v < 2 && ck != null) setRequestProperty("Cookie", ck);
                 if (v != 2) setRequestProperty("Origin", "https://www.bilibili.com");
-                if (v == 1) setRequestProperty("Cache-Control", "no-cache");
                 try {
                     return super.open(dataSpec);
                 } catch (HttpDataSource.InvalidResponseCodeException e) {
                     last = e;
-                    Dbg.log("exo cdn HTTP " + e.responseCode + " v" + v + " " + host);
+                    Dbg.log("exo cdn HTTP " + e.responseCode + " v" + v
+                            + (v < 2 ? "+ck" : "-ck") + " " + host);
                     if (e.responseCode == 403) forbidden++;
                     if (e.responseCode == 404 || e.responseCode == 410) throw e;
                 } catch (HttpDataSourceException e) {
@@ -992,11 +994,11 @@ public class PlayerActivity extends Activity {
                     Dbg.log("exo cdn io v" + v + " " + host + " " + e.getClass().getSimpleName());
                 }
                 try { close(); } catch (Throwable ignored) { }
-                if (v < 2) try { Thread.sleep(120); } catch (InterruptedException ignored) { }
+                if (v < 3) try { Thread.sleep(120); } catch (InterruptedException ignored) { }
             }
-            if (forbidden == 3) {
+            if (forbidden == 4) {
                 BAD_HOSTS.add(host);
-                Dbg.log("exo cdn host blocked (3x403) " + host);
+                Dbg.log("exo cdn host blocked (4x403) " + host);
             }
             if (last instanceof HttpDataSourceException) throw (HttpDataSourceException) last;
             throw new HttpDataSourceException("CDN 请求失败", last, dataSpec,
@@ -1335,7 +1337,9 @@ public class PlayerActivity extends Activity {
             preparePlayer(Math.max(0, lastPosMs - durlOffsetMs), 1);
             return;
         }
-        showError("播放失败（" + what + " / " + extra + "）", true);
+        String tip = BAD_HOSTS.size() >= 2
+                ? "\n\n多条 CDN 均返回 403，可能是当前网络出口被风控，可切换网络后重试" : "";
+        showError("播放失败（" + what + " / " + extra + "）" + tip, true);
     }
 
     private void releasePlayer() {

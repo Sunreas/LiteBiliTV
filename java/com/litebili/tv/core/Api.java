@@ -82,6 +82,7 @@ public class Api {
     }
 
     private static Boolean hevcHw = null;
+    private static int dashFnvalCounter = 0;
 
     /** 查询本机是否有 HEVC 硬件解码器（如麒麟 hisi）；只查一次并缓存，不依赖 Context */
     public static synchronized boolean hevcHwSupported() {
@@ -559,7 +560,8 @@ public class Api {
         p.put("bvid", bvid);
         p.put("cid", String.valueOf(cid));
         p.put("qn", String.valueOf(qn));
-        p.put("fnval", "4048");
+        // 4048 与 16 分配到的 CDN 线路不同，交替使用可在刷新 playurl 时换一批节点
+        p.put("fnval", (dashFnvalCounter++ & 1) == 0 ? "4048" : "16");
         p.put("fnver", "0");
         p.put("fourk", "1");
         p.put("platform", "web");

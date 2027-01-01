@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.6.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.6`（versionCode 24，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.7.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.7`（versionCode 25，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,14 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.6（当前）
+### v1.3.7（当前）
+- **继续收窄 CDN 全 403 根因**：v1.3.6 日志显示 host 交错与 `BAD_HOSTS` 拉黑已生效，但换到 `upos-sz-mirrorcosb.bilivideo.com` 后 3 组请求头仍全 403，说明不是单个域名问题，而是请求本身被 CDN 系统性拒绝。
+  1. **流式与合流两条链路都补上登录态 Cookie 变体**：此前请求 playurl 带 `SESSDATA` 等 Cookie，但请求 CDN 流时从未带过；高清晰度（1080P+/4K，如 qn=116）流可能校验登录态。现 4 组变体中前 2 组带 `Cookie + Origin`（首页/视频页 Referer），后 2 组不带 Cookie 兜底，请求头与已验证可下载 m4s 的链路对齐；
+  2. **刷新 playurl 时交替 `fnval=4048` / `fnval=16`**：实测两者分配到的 CDN 线路不同，避免反复拿到同一批被拒节点；
+  3. 诊断日志区分 `+ck / -ck`，便于确认是否登录态校验导致。
+- 继承 v1.3.6 全部能力：按硬解能力放开 HEVC、候选按 host 交错、自动拉黑 403 host、黑屏看门狗、边下边播。
+
+### v1.3.6
 - **按日志实证修复 1080P+ 全线路 403**：真机（VYG-AL00 / 麒麟 / Android 16）诊断显示 `OMX.hisi.video.decoder.hevc hw=true`，而 v1.3.4 起写死「只选 H.264」会把 HEVC 档位全部砍掉，导致 `qn=116` 只剩 `dashV=3` 且全指向同一 `upos-lcdn-cqgl01.solseed.cn`，整域名 403 后 3 组请求头都救不回来。
   1. **按设备真实硬解能力动态选轨**：查询 `MediaCodecList` 是否有 HEVC 硬件解码器——有则放开 `hev1/hvc1`（1080P+/4K 高码率档可播），无则只保留 `avc1`；AV1 始终排除（无硬解会声音黑屏）；
   2. **同清晰度下把 H.264 与 HEVC 两轨都纳入候选池**，并**按 CDN host 分组轮询交错**，避免多条备用线路全压在同一个 403 域名上；
