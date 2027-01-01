@@ -52,11 +52,13 @@ public final class Updater {
         try { ri = fromReleaseApi(); } catch (IOException e) { errRel = e; }
 
         // 两边都有：比较版本号，谁新用谁——update.json 各 CDN 缓存刷新时间不一致，
-        // 可能滞后于 Releases；Release 更新时直接采用 Release 资产
+        // 可能滞后于 Releases；Release 更新时直接采用 Release 资产。
+        // 版本号必须取「update.json 与当前已装版本」中较大者 +1，否则当 CDN 滞后
+        // （ui 版本号 ≤ 当前版本号）时会算出 ≤cur 的值而误判"已是最新"。
         if (ui != null && ri != null) {
             int cmp = compareVer(ri.versionName, ui.versionName);
             if (cmp > 0) {
-                ri.versionCode = ui.versionCode + 1; // 保证触发下载
+                ri.versionCode = Math.max(ui.versionCode, curCode) + 1;
                 return ri;
             }
             if (cmp == 0) {
@@ -108,8 +110,9 @@ public final class Updater {
         return out;
     }
 
-    /** 通道 1：仓库 update.json（三镜像轮询） */
+    /** 通道 1：仓库 update.json（三镜像全部查询，取版本最新的一个——单个 CDN 缓存可能滞后） */
     private static Info fromUpdateJson() throws IOException {
+        Info best = null;
         IOException last = null;
         for (String base : BASES) {
             try {
@@ -123,11 +126,16 @@ public final class Updater {
                 i.apkUrl = apk.startsWith("http") ? apk : base + apk;
                 i.apkName = apk.substring(apk.lastIndexOf('/') + 1);
                 i.ok = i.versionCode > 0 && i.versionName.length() > 0 && !i.apkUrl.isEmpty();
-                if (i.ok) return i;
+                if (!i.ok) continue;
+                if (best == null || i.versionCode > best.versionCode
+                        || (i.versionCode == best.versionCode && compareVer(i.versionName, best.versionName) > 0)) {
+                    best = i;
+                }
             } catch (IOException e) {
                 last = e;
             }
         }
+        if (best != null) return best;
         throw last != null ? last : new IOException("update.json 各通道均不可达");
     }
 

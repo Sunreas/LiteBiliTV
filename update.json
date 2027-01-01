@@ -1,6 +1,6 @@
 {
-  "versionCode": 20,
-  "versionName": "1.3.2",
-  "notes": "起播提速（起播门槛 600ms）；修复 ExoPlayer 路径进度条/倒计时不走；清晰度菜单只列可硬解的 H.264 档位",
-  "apk": "apk/LiteBiliTV-1.3.2.apk"
+  "versionCode": 21,
+  "versionName": "1.3.3",
+  "notes": "修复检查更新两处误判：三镜像取最新 + Release 触发版本号取 max(远端,当前)+1，对任意 CDN 滞后免疫",
+  "apk": "apk/LiteBiliTV-1.3.3.apk"
 }
