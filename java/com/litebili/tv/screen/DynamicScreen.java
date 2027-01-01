@@ -137,10 +137,19 @@ public class DynamicScreen extends GridScreen {
 
         final int idx = upViews.size();
         row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { selectUp(idx); }
+            @Override public void onClick(View v) {
+                cancelPendingUpSwitch();
+                selectUp(idx);
+            }
         });
         row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override public void onFocusChange(View v, boolean has) { updateUpColors(); }
+            @Override public void onFocusChange(View v, boolean has) {
+                updateUpColors();
+                // 焦点移到某个 UP 主上即自动切换右侧视频（200ms 防抖，快速上下连滑不会连发请求）；
+                // 焦点离开 UP 列（如移到右侧卡片或左侧频道）时取消未触发的切换。
+                if (has) scheduleUpFocusSwitch(idx);
+                else cancelPendingUpSwitch();
+            }
         });
         upViews.add(row);
         upMids.add(mid);
@@ -159,7 +168,43 @@ public class DynamicScreen extends GridScreen {
         }
     }
 
+    private final android.os.Handler upHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private Runnable pendingUpSwitch = null;
+
+    private void cancelPendingUpSwitch() {
+        if (pendingUpSwitch != null) {
+            upHandler.removeCallbacks(pendingUpSwitch);
+            pendingUpSwitch = null;
+        }
+    }
+
+    private void scheduleUpFocusSwitch(final int idx) {
+        cancelPendingUpSwitch();
+        if (idx == selectedUpIdx) return;
+        final View row = upViews.get(idx);
+        pendingUpSwitch = new Runnable() {
+            @Override public void run() {
+                pendingUpSwitch = null;
+                if (idx != selectedUpIdx && row.isFocused() && prompt.getVisibility() != View.VISIBLE) {
+                    selectUp(idx);
+                }
+            }
+        };
+        upHandler.postDelayed(pendingUpSwitch, 200);
+    }
+
+    @Override public void onHide() {
+        super.onHide();
+        cancelPendingUpSwitch();
+    }
+
+    @Override public void onDestroy() {
+        super.onDestroy();
+        cancelPendingUpSwitch();
+    }
+
     private void selectUp(int idx) {
+        cancelPendingUpSwitch();
         if (idx < 0 || idx >= upViews.size() || idx == selectedUpIdx) return;
         selectedUpIdx = idx;
         for (int i = 0; i < upViews.size(); i++) upViews.get(i).setSelected(i == selectedUpIdx);
@@ -233,11 +278,17 @@ public class DynamicScreen extends GridScreen {
     @Override protected void fetch(int page, final Core.Done<P> done, final Core.Fail fail) {
         final String off = offset;
         final long up = selectedUpIdx > 0 && selectedUpIdx < upMids.size() ? upMids.get(selectedUpIdx) : -1;
-        Core.async(() -> {
-            Api.DynamicPage dp = up < 0 ? Api.dynamic(off) : Api.spaceDynamic(up, off);
-            offset = dp.offset;
-            return new P(dp.list, dp.hasMore && !dp.offset.isEmpty() && !dp.list.isEmpty());
-        }, done, fail);
+        Core.async(() -> up < 0 ? Api.dynamic(off) : Api.spaceDynamic(up, off),
+                new Core.Done<Api.DynamicPage>() {
+                    @Override public void ok(Api.DynamicPage dp) {
+                        long curUp = selectedUpIdx > 0 && selectedUpIdx < upMids.size()
+                                ? upMids.get(selectedUpIdx) : -1;
+                        // 游标只在仍是同一 UP 同一分页链时推进；快速连切 UP 时旧响应不会污染新 UP 的 offset
+                        if (up == curUp && off.equals(offset)) offset = dp.offset;
+                        boolean more = dp.hasMore && dp.offset != null && !dp.offset.isEmpty() && !dp.list.isEmpty();
+                        done.ok(new P(dp.list, more));
+                    }
+                }, fail);
     }
 
     @Override public void onShow() {
@@ -291,6 +342,6 @@ public class DynamicScreen extends GridScreen {
     }
 
     @Override public String hint() {
-        return "↑↓ 选择 UP / 视频   ← 切到 UP 列或侧栏   OK 播放   返回 退出";
+        return "↑↓ 移到 UP 自动切换右侧   ←/→ 切换 UP 列与视频   OK 播放   返回 退出";
     }
 }

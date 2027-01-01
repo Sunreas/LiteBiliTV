@@ -128,12 +128,13 @@ public class Ui {
         return p;
     }
 
+    /**
+     * 低配优化：不再做缩放动画（每次按方向键会触发 110ms 逐帧离屏图层重绘，在 1GB/ARMv7 投影仪上造成焦点卡顿与额外显存占用）。
+     * 焦点反馈统一交给各控件已有的 StateListDrawable（focusBg / cardBg / btnBg）瞬时切换粉色描边与底色。
+     * 同时不再覆盖调用方自己设置的 OnFocusChangeListener。
+     */
     public static void scaleOnFocus(View v, final float s) {
-        v.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override public void onFocusChange(View view, boolean has) {
-                view.animate().scaleX(has ? s : 1f).scaleY(has ? s : 1f).setDuration(110).start();
-            }
-        });
+        // no-op：保留方法签名兼容现有调用点
     }
 
     /** 让普通容器 View 在按方向键时能找到上下左右的焦点 */

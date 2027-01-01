@@ -10,6 +10,7 @@ import android.widget.ImageView;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
@@ -34,11 +35,13 @@ public class Img {
     private static File dir;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static boolean trimmedOnce = false;
-    private static final Set<String> IN_FLIGHT =
-            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    /** 同一张图并发请求只下载/解码一次，所有等待的 ImageView 完成后统一回填（避免首图滑出屏幕后其他卡片空白的 bug） */
+    private static final java.util.HashMap<String, java.util.ArrayList<ImageView>> WAITERS =
+            new java.util.HashMap<String, java.util.ArrayList<ImageView>>();
 
     public static void init(Context c) {
-        int maxKb = (int) Math.min(10 * 1024, Math.max(4 * 1024, Runtime.getRuntime().maxMemory() / 1024 / 12));
+        // 1GB 投影仪堆内存有限：内存缓存上限控制在 4~8MB（约 25~30 张小封面），其余走磁盘缓存
+        int maxKb = (int) Math.min(8 * 1024, Math.max(4 * 1024, Runtime.getRuntime().maxMemory() / 1024 / 16));
         mem = new LruCache<String, Bitmap>(maxKb) {
             @Override protected int sizeOf(String key, Bitmap value) {
                 return Math.max(1, value.getByteCount() / 1024);
@@ -46,8 +49,8 @@ public class Img {
         };
         dir = new File(c.getCacheDir(), "img");
         if (!dir.exists()) dir.mkdirs();
-        // 优先级队列：焦点所在行的封面永远插队到最前，快速滚动时不排旧任务的队
-        pool = new ThreadPoolExecutor(3, 3, 15, TimeUnit.SECONDS, new PriorityBlockingQueue<Runnable>(), new ThreadFactory() {
+        // 2 个图片线程 + 焦点行最高优先级插队：减少与解码器/主线程争抢 CPU，快速滑动时不堆积网络请求
+        pool = new ThreadPoolExecutor(2, 2, 15, TimeUnit.SECONDS, new PriorityBlockingQueue<Runnable>(), new ThreadFactory() {
             @Override public Thread newThread(Runnable r) {
                 Thread t = new Thread(r, "img");
                 t.setDaemon(true);
@@ -85,27 +88,46 @@ public class Img {
             return;
         }
         iv.setImageDrawable(null);
-        if (!IN_FLIGHT.add(key)) return;
+        boolean first = false;
+        synchronized (WAITERS) {
+            java.util.ArrayList<ImageView> list = WAITERS.get(key);
+            if (list == null) {
+                list = new java.util.ArrayList<ImageView>();
+                WAITERS.put(key, list);
+                first = true;
+            }
+            if (!list.contains(iv)) list.add(iv);
+        }
+        if (!first) return;
         try {
             pool.execute(new Task(priority, new Runnable() {
                 @Override public void run() {
+                    Bitmap bm = null;
                     try {
-                        if (!key.equals(iv.getTag())) return;
-                        final Bitmap bm = loadBitmap(url, wPx, hPx, key);
-                        if (bm == null) return;
-                        mem.put(key, bm);
-                        MAIN.post(new Runnable() {
-                            @Override public void run() {
-                                if (key.equals(iv.getTag())) iv.setImageBitmap(bm);
-                            }
-                        });
+                        bm = loadBitmap(url, wPx, hPx, key);
+                        if (bm != null) mem.put(key, bm);
+                    } catch (Throwable ignored) {
                     } finally {
-                        IN_FLIGHT.remove(key);
+                        ArrayList<ImageView> targets;
+                        synchronized (WAITERS) { targets = WAITERS.remove(key); }
+                        if (bm != null && targets != null && !targets.isEmpty()) {
+                            final Bitmap fb = bm;
+                            MAIN.post(new Runnable() {
+                                @Override public void run() {
+                                    for (int i = 0; i < targets.size(); i++) {
+                                        ImageView v = targets.get(i);
+                                        if (v != null && key.equals(v.getTag()) && v.getWindowToken() != null) {
+                                            v.setImageBitmap(fb);
+                                        }
+                                    }
+                                }
+                            });
+                        }
                     }
                 }
             }));
         } catch (Throwable t) {
-            IN_FLIGHT.remove(key);
+            synchronized (WAITERS) { WAITERS.remove(key); }
         }
     }
 
@@ -114,8 +136,8 @@ public class Img {
         File f = new File(dir, Utils.md5(key));
         try {
             if (f.exists() && f.length() > 0) {
-                byte[] data = Http.readAll(new java.io.FileInputStream(f));
-                Bitmap b = decodeScaled(data, wPx, hPx);
+                // 直接从文件流解码，省去每张缓存图先分配一整段 byte[] 再解码造成的 GC 压力
+                Bitmap b = decodeFileScaled(f, wPx, hPx);
                 if (b != null) return b;
                 //noinspection ResultOfMethodCallIgnored
                 f.delete();
@@ -145,17 +167,41 @@ public class Img {
         return b;
     }
 
+    private static int sampleFor(int w, int h, int wPx, int hPx) {
+        int sample = 1;
+        int tw = Math.max(wPx, 1), th = Math.max(hPx, 1);
+        while (w / (sample * 2) >= tw && h / (sample * 2) >= th) sample *= 2;
+        return sample;
+    }
+
+    private static Bitmap decodeFileScaled(java.io.File f, int wPx, int hPx) {
+        java.io.FileInputStream in = null;
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            in = new java.io.FileInputStream(f);
+            BitmapFactory.decodeStream(in, null, o);
+            in.close(); in = null;
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = sampleFor(o.outWidth, o.outHeight, wPx, hPx);
+            o2.inPreferredConfig = Bitmap.Config.RGB_565;
+            o2.inDither = false;
+            in = new java.io.FileInputStream(f);
+            return BitmapFactory.decodeStream(in, null, o2);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (in != null) try { in.close(); } catch (Exception ignored) { }
+        }
+    }
+
     private static Bitmap decodeScaled(byte[] data, int wPx, int hPx) {
         try {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
-            int sample = 1;
-            int mw = Math.max(o.outWidth, o.outHeight);
-            int target = Math.max(wPx, 1) * 2;
-            while (mw / (sample * 2) >= target) sample *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options();
-            o2.inSampleSize = sample;
+            o2.inSampleSize = sampleFor(o.outWidth, o.outHeight, wPx, hPx);
             o2.inPreferredConfig = Bitmap.Config.RGB_565;
             o2.inDither = false;
             return BitmapFactory.decodeByteArray(data, 0, data.length, o2);

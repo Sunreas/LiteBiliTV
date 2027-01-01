@@ -1,6 +1,6 @@
 {
-  "versionCode": 27,
-  "versionName": "1.3.9",
-  "notes": "修复视频比例拉伸（按视频真实宽高比自动居中黑边显示 + 比例切换按钮）；「我的」关于与帮助改为更新日志，实时拉取 GitHub Releases 发布说明",
-  "apk": "apk/LiteBiliTV-1.3.9.apk"
+  "versionCode": 28,
+  "versionName": "1.4.0",
+  "notes": "低配性能再优化（去焦点缩放动画、2线程图片优先队列、流式磁盘解码、修复去重空白）；「我的」改全宽双列布局；动态页焦点移到 UP 主自动切换右侧视频",
+  "apk": "apk/LiteBiliTV-1.4.0.apk"
 }
