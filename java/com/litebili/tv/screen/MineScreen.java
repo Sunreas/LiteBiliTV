@@ -222,7 +222,8 @@ public class MineScreen extends BaseScreen {
     private void checkUpdate() {
         Ui.toast(act, "正在检查更新…");
         final int cur = currentVersionCode();
-        Core.async(() -> com.litebili.tv.core.Updater.check(), new Core.Done<com.litebili.tv.core.Updater.Info>() {
+        final String curName = currentVersionName();
+        Core.async(() -> com.litebili.tv.core.Updater.check(cur, curName), new Core.Done<com.litebili.tv.core.Updater.Info>() {
             @Override public void ok(com.litebili.tv.core.Updater.Info i) {
                 if (i.versionCode <= cur) {
                     Ui.toast(act, "已是最新版本 v" + currentVersionName());

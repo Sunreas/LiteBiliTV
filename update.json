@@ -1,6 +1,6 @@
 {
-  "versionCode": 16,
-  "versionName": "1.2.2",
-  "notes": "接入 ExoPlayer 播放内核，修复 1080P 无法播放；CDN 下载强韧化；新增应用内检查更新",
-  "apk": "apk/LiteBiliTV-1.2.2.apk"
+  "versionCode": 17,
+  "versionName": "1.2.3",
+  "notes": "检查更新混合方案：版本以 update.json 为权威源，APK 优先取 Releases 正式发布资产，互为回退",
+  "apk": "apk/LiteBiliTV-1.2.3.apk"
 }

@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.2.2.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.2.2`（versionCode 16，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.2.3.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.2.3`（versionCode 17，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,11 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.2.2（当前）
+### v1.2.3（当前）
+- **检查更新改为混合方案**：版本号与说明仍以仓库 `update.json`（jsDelivr/fastly/raw 三通道）为权威源；同时并行查询 **GitHub Releases API**，最新 Release 与 update.json 版本一致时，APK 下载地址优先采用 **Releases 正式发布资产**（`releases/download/...`），更新说明取 Release 正文；任一通道失败自动回退另一通道。
+- 仅 Releases 可达时按版本名（tag）判断是否需要更新；update.json 不可达时走 Release 附件下载。
+
+### v1.2.2
 - **应用内检查更新 + 自动下载安装**：「我的 → 检查更新」读取 GitHub 仓库 `update.json`（jsDelivr / fastly / raw 三通道，国内可达），发现新版本自动用系统下载器下载（免权限、通知栏进度），完成后自动弹出系统安装器（需在系统里允许本应用“安装未知应用”）。
 - 项目与各版本 APK 已同步至 GitHub：https://github.com/Sunreas/LiteBiliTV ，`update.json` 描述最新版本号与 APK 路径（`apk/` 目录）。
 

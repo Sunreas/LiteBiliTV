@@ -14,12 +14,16 @@ import org.json.JSONObject;
 import java.io.IOException;
 
 /**
- * 应用内更新：检查 GitHub 仓库中的 update.json（jsDelivr / raw 双通道，国内可达），
- * 有新版本时用系统 DownloadManager 下载（免权限、带通知栏进度），
- * 下载完成自动弹出系统安装器。
+ * 应用内更新（混合方案）：
+ * 1) 版本号/说明以仓库 update.json（jsDelivr / fastly / raw 三通道，国内可达）为权威源；
+ * 2) 同时查询 GitHub Releases API，若最新 Release 与 update.json 版本一致，
+ *    APK 下载地址与更新说明优先采用 Release 正式发布资产；
+ * 3) 任一通道失败自动回退到另一通道，两条都失败才报错。
+ * 下载用系统 DownloadManager（免权限、带通知栏进度），完成后自动弹出系统安装器。
  */
 public final class Updater {
     private static final String REPO = "Sunreas/LiteBiliTV";
+    private static final String RELEASE_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
 
     private static final String[] BASES = {
             "https://cdn.jsdelivr.net/gh/" + REPO + "@main/",
@@ -34,10 +38,45 @@ public final class Updater {
         public String apkUrl = "";
         public String apkName = "";
         public boolean ok;
+        /** APK 地址是否来自 Releases 正式发布资产 */
+        public boolean fromRelease;
     }
 
-    /** 拉取远端 update.json；全部通道失败抛 IOException */
-    public static Info check() throws IOException {
+    /** 混合检查：update.json 权威版本 + Releases 正式资产，互为回退 */
+    public static Info check(int curCode, String curName) throws IOException {
+        Info ui = null;
+        Info ri = null;
+        IOException errJson = null, errRel = null;
+        try { ui = fromUpdateJson(); } catch (IOException e) { errJson = e; }
+        try { ri = fromReleaseApi(); } catch (IOException e) { errRel = e; }
+
+        // 两边都有且版本一致：Release 资产优先（正式发布链接），说明取 Release 正文
+        if (ui != null && ri != null && sameName(ui.versionName, ri.versionName)) {
+            ui.apkUrl = ri.apkUrl;
+            ui.apkName = ri.apkName;
+            if (ri.notes.length() > 0) ui.notes = ri.notes;
+            ui.fromRelease = true;
+            return ui;
+        }
+        if (ui != null) return ui;
+        if (ri != null) {
+            // 仅 Release 可达时：版本号无法从 tag 得知，用版本名比较——
+            // 与当前一致视为最新（versionCode 归当前值），否则视为新版本（+1 触发下载）
+            if (sameName(ri.versionName, curName)) ri.versionCode = curCode;
+            else ri.versionCode = curCode + 1;
+            return ri;
+        }
+        IOException last = errJson != null ? errJson : errRel;
+        throw last != null ? last : new IOException("更新服务器均不可达");
+    }
+
+    private static boolean sameName(String a, String b) {
+        return a != null && b != null && a.replace("v", "").replace("V", "")
+                .equalsIgnoreCase(b.replace("v", "").replace("V", ""));
+    }
+
+    /** 通道 1：仓库 update.json（三镜像轮询） */
+    private static Info fromUpdateJson() throws IOException {
         IOException last = null;
         for (String base : BASES) {
             try {
@@ -56,7 +95,35 @@ public final class Updater {
                 last = e;
             }
         }
-        throw last != null ? last : new IOException("更新服务器均不可达");
+        throw last != null ? last : new IOException("update.json 各通道均不可达");
+    }
+
+    /** 通道 2：GitHub Releases 最新正式发布（tag + 附件） */
+    private static Info fromReleaseApi() throws IOException {
+        JSONObject o = Http.getJsonAnon(RELEASE_API + "?t=" + System.currentTimeMillis());
+        String tag = o.optString("tag_name", "");
+        if (tag.startsWith("v") || tag.startsWith("V")) tag = tag.substring(1);
+        if (tag.isEmpty()) throw new IOException("Release 无有效标签");
+        org.json.JSONArray assets = o.optJSONArray("assets");
+        String url = "", name = "";
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject a = assets.optJSONObject(i);
+                if (a == null) continue;
+                String n = a.optString("name", "");
+                String u = a.optString("browser_download_url", "");
+                if (n.endsWith(".apk") && u.startsWith("https://")) { url = u; name = n; break; }
+            }
+        }
+        if (url.isEmpty()) throw new IOException("Release 无 APK 附件");
+        Info i = new Info();
+        i.versionName = tag;
+        i.notes = o.optString("body", "");
+        i.apkUrl = url;
+        i.apkName = name;
+        i.fromRelease = true;
+        i.ok = true;
+        return i;
     }
 
     /** 下载新版本（系统下载器，免存储权限），完成自动弹安装 */
