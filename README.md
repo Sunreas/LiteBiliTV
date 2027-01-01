@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.2.0.apk`
-- 包名：`com.litebili.tv` ｜ 版本：`1.2.0`（versionCode 14，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.2.1.apk`
+- 包名：`com.litebili.tv` ｜ 版本：`1.2.1`（versionCode 15，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -11,8 +11,8 @@
 
 ## 一、怎么装
 
-1. 把 `LiteBiliTV-1.2.0.apk` 拷到 U 盘 → 插到投影仪 → 用投影仪自带的“文件管理 / 媒体中心”点开安装（若提示，允许“未知来源应用”）。
-2. 或者用 adb：`adb connect 投影仪IP:5555`，然后 `adb install -r LiteBiliTV-1.2.0.apk`。
+1. 把 `LiteBiliTV-1.2.1.apk` 拷到 U 盘 → 插到投影仪 → 用投影仪自带的“文件管理 / 媒体中心”点开安装（若提示，允许“未知来源应用”）。
+2. 或者用 adb：`adb connect 投影仪IP:5555`，然后 `adb install -r LiteBiliTV-1.2.1.apk`。
 3. 安装后桌面（或“应用”列表）里会出现粉色的 **轻哔TV** 图标，打开即可。首次进入“推荐”会自动加载首页内容。
 
 > 已经装过旧版本的，直接覆盖安装即可（同一签名），登录态与设置会保留。
@@ -90,7 +90,7 @@
 
 ```bash
 cd LiteBiliTV
-bash build.sh          # 输出 dist/LiteBiliTV-1.2.0.apk（自动签名，使用内置 keystore）
+bash build.sh          # 输出 dist/LiteBiliTV-1.2.1.apk（自动签名，使用内置 keystore）
 ```
 
 目录结构：
@@ -118,7 +118,11 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.2.0（当前）
+### v1.2.1（当前）
+- **下载强韧化**：真机诊断显示 B 站 CDN 的 m4s 下载是**间歇性 403**（同一设备 25 分钟内一次成功、一次全线路失败）。现对每个 CDN 候选依次尝试 3 组请求头变体（带 Range+Origin / 仅 Origin / 裸 Referer），全部失败后自动**换一轮新 playurl 地址重试（最多 2 轮）**，每次失败原因（HTTP 403 / 超时 / DNS 等）写入诊断日志并在失败提示中附带，便于精确定位。
+- 诊断日志记录每次合流尝试的 variant、线路数、失败原因摘要与最终可用布局。
+
+### v1.2.0
 - **参考 BLBL 等 B 站 TV 客户端的做法，接入 ExoPlayer 播放内核（纯 Java，无 .so）**：真机诊断证实四种 MP4 布局全部被该设备 MediaPlayer 秒拒（what=1 extra=0），问题出在厂商 MediaPlayer 播放链路本身。现在 DASH 合流文件一律交给 **ExoPlayer（自带 MP4/fMP4 提取器 + MediaCodec 硬解渲染）** 播放，完全绕开系统 MediaPlayer；720P MP4 直链仍走 MediaPlayer（已验证可用）。已用 Android 30 模拟器冒烟测试：DASH 合流文件经 ExoPlayer 正常出画面、弹幕正常叠加。
 - 构建内置 exoplayer-core/common/datasource/decoder/extractor/database 模块（2.18.7，minSdk16）；方法数超限自动多 dex 并内置 legacy multidex（兼容 Android 4.4）。
 - 保留 1.1.2 的布局自适应、prepare 超时、设备能力封顶与机内诊断。

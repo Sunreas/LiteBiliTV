@@ -1,0 +1,905 @@
+package com.litebili.tv.core;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.io.UnsupportedEncodingException;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/** B 站网页端接口封装（免 appkey / 免原生 so，全靠公开 Web API + WBI 签名）。 */
+public class Api {
+    private static final String API = "https://api.bilibili.com";
+    private static final String PASSPORT = "https://passport.bilibili.com";
+
+    private static final int[] MIXIN_TAB = {
+            46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+            27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+            37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+            22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52
+    };
+    private static String mixinKey = null;
+    private static long mixinAt = 0;
+
+    // ---------------- 基础工具 ----------------
+
+    public static boolean isLogin() {
+        return Http.hasCookie("SESSDATA") && Http.hasCookie("DedeUserID");
+    }
+
+    public static long myMid() {
+        try { return Long.parseLong(Http.getCookie("DedeUserID")); } catch (Exception e) { return 0; }
+    }
+
+    private static String csrf() {
+        String s = Http.getCookie("bili_jct");
+        return s == null ? "" : s;
+    }
+
+    private static String enc(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8").replace("+", "%20");
+        } catch (UnsupportedEncodingException e) {
+            return s;
+        }
+    }
+
+    private static String clean(String v) {
+        return v.replace("!", "").replace("'", "").replace("(", "").replace(")", "").replace("*", "");
+    }
+
+    private static synchronized String mixinKey() throws IOException {
+        if (mixinKey != null && System.currentTimeMillis() - mixinAt < 12 * 3600 * 1000L) return mixinKey;
+        JSONObject o = Http.getJson(API + "/x/web-interface/nav");
+        JSONObject d = o.optJSONObject("data");
+        JSONObject w = d == null ? null : d.optJSONObject("wbi_img");
+        if (w == null) throw new IOException("WBI 初始化失败");
+        String img = w.optString("img_url", "");
+        String sub = w.optString("sub_url", "");
+        String raw = baseName(img) + baseName(sub);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 32 && i < raw.length(); i++) sb.append(raw.charAt(MIXIN_TAB[i]));
+        mixinKey = sb.toString();
+        mixinAt = System.currentTimeMillis();
+        return mixinKey;
+    }
+
+    private static String baseName(String url) {
+        int p = url.lastIndexOf('/');
+        String s = p >= 0 ? url.substring(p + 1) : url;
+        int d = s.lastIndexOf('.');
+        return d > 0 ? s.substring(0, d) : s;
+    }
+
+    /** 生成带 WBI 签名的完整 URL */
+    private static String wbi(String path, Object... kv) throws IOException {
+        TreeMap<String, String> p = new TreeMap<String, String>();
+        for (int i = 0; i + 1 < kv.length; i += 2) p.put(String.valueOf(kv[i]), String.valueOf(kv[i + 1]));
+        return wbiMap(path, p);
+    }
+
+    private static String wbiMap(String path, TreeMap<String, String> p) throws IOException {
+        p.put("wts", String.valueOf(System.currentTimeMillis() / 1000));
+        StringBuilder q = new StringBuilder();
+        for (Map.Entry<String, String> e : p.entrySet()) {
+            if (q.length() > 0) q.append('&');
+            q.append(enc(e.getKey())).append('=').append(enc(clean(e.getValue())));
+        }
+        String rid = Utils.md5(q.toString() + mixinKey());
+        return API + path + "?" + q + "&w_rid=" + rid;
+    }
+
+    private static JSONObject check(JSONObject o) throws IOException {
+        int code = o.optInt("code", -1);
+        if (code != 0) {
+            String m = o.optString("message", "请求失败");
+            if (m == null || m.isEmpty()) m = "请求失败";
+            if (code == -101) m = "账号未登录";
+            else if (code == -412) m = "请求被风控拦截，请稍后再试";
+            else if (code == -403) m = "没有访问权限";
+            else if (code == -404) m = "内容不存在或已失效";
+            else if (code == -509) m = "请求过于频繁，请稍后再试";
+            throw new Core.ApiError(code, m);
+        }
+        JSONObject d = o.optJSONObject("data");
+        return d == null ? new JSONObject() : d;
+    }
+
+    private static void ensureBuvid() {
+        if (Http.hasCookie("buvid3")) return;
+        try {
+            JSONObject o = Http.getJson(API + "/x/frontend/finger/spi");
+            JSONObject d = o.optJSONObject("data");
+            if (d != null) {
+                if (!d.optString("b_3", "").isEmpty()) Http.setCookie("buvid3", d.optString("b_3"));
+                if (!d.optString("b_4", "").isEmpty()) Http.setCookie("buvid4", d.optString("b_4"));
+            }
+        } catch (Exception ignored) { }
+    }
+
+    // ---------------- 数据模型 ----------------
+
+    public static class Folder {
+        public long id;
+        public String title;
+        public int count;
+    }
+
+    public static class User {
+        public long mid;
+        public String name;
+        public String face;
+        public String sign;
+    }
+
+    public static class PageInfo {
+        public long cid;
+        public int page;
+        public String part;
+        public long duration;
+    }
+
+    public static class SearchResult {
+        public final List<Video> list = new ArrayList<Video>();
+        public int numPages = 1;
+        public int numResults = 0;
+    }
+
+    public static class FavPage {
+        public final List<Video> list = new ArrayList<Video>();
+        public boolean hasMore;
+        public String title = "";
+    }
+
+    public static class DynamicPage {
+        public final List<Video> list = new ArrayList<Video>();
+        public String offset = "";
+        public boolean hasMore;
+    }
+
+    public static class PlayInfo {
+        public int quality;
+        public final List<Integer> ids = new ArrayList<Integer>();
+        public final List<String> descs = new ArrayList<String>();
+        public final List<String> urls = new ArrayList<String>();
+        public final List<String> backupUrls = new ArrayList<String>();
+        public long timelength;
+        /** true 表示需要走 DASH 音视频合流（新视频 1080P 只有 DASH，没有 MP4 单文件） */
+        public boolean dash;
+        public final List<String> dashVideoUrls = new ArrayList<String>();
+        public final List<String> dashAudioUrls = new ArrayList<String>();
+    }
+
+    // ---------------- 解析辅助 ----------------
+
+    private static Video archive(JSONObject o) {
+        Video v = new Video();
+        v.bvid = o.optString("bvid", "");
+        v.aid = o.optLong("aid", o.optLong("id", 0));
+        v.cid = o.optLong("cid", 0);
+        v.title = Utils.stripHtml(o.optString("title", ""));
+        v.cover = Utils.normalizePic(o.optString("pic", o.optString("cover", "")));
+        v.durationSec = o.optLong("duration", 0);
+        v.pubdate = o.optLong("pubdate", 0);
+        JSONObject owner = o.optJSONObject("owner");
+        if (owner != null) {
+            v.author = owner.optString("name", "");
+            v.mid = owner.optLong("mid", 0);
+        } else {
+            v.author = o.optString("author", "");
+            v.mid = o.optLong("mid", 0);
+        }
+        JSONObject st = o.optJSONObject("stat");
+        if (st != null) {
+            v.play = st.optLong("view", st.optLong("play", 0));
+            v.danmaku = st.optLong("danmaku", 0);
+        } else {
+            v.play = o.optLong("play", 0);
+            v.danmaku = o.optLong("video_review", 0);
+        }
+        return v;
+    }
+
+    // ---------------- 账号 ----------------
+
+    /** 返回 nav 接口的 data（未登录时 isLogin=false，但仍包含 wbi_img / face 等） */
+    public static JSONObject nav() throws IOException {
+        ensureBuvid();
+        JSONObject o = Http.getJson(API + "/x/web-interface/nav");
+        JSONObject d = o.optJSONObject("data");
+        return d == null ? new JSONObject() : d;
+    }
+
+    public static JSONObject loginQrGenerate() throws IOException {
+        JSONObject o = Http.getJson(PASSPORT + "/x/passport-login/web/qrcode/generate");
+        return check(o);
+    }
+
+    /** 返回整个响应对象：外层 code=0；data.code: 0 成功 / 86101 未扫码 / 86090 已扫码待确认 / 86038 已过期 */
+    public static JSONObject loginQrPoll(String key) throws IOException {
+        return Http.getJson(PASSPORT + "/x/passport-login/web/qrcode/poll?qrcode_key=" + enc(key));
+    }
+
+    /** 登录成功后从跳转 url 中提取 Cookie（作为 Set-Cookie 之外的兜底） */
+    public static boolean applyLoginUrl(String url) {
+        if (url == null) return false;
+        int q = url.indexOf('?');
+        if (q < 0) return false;
+        String query = url.substring(q + 1);
+        int hash = query.indexOf('#');
+        if (hash >= 0) query = query.substring(0, hash);
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq);
+            String v;
+            try { v = URLDecoder.decode(pair.substring(eq + 1), "UTF-8"); } catch (Exception e) { v = pair.substring(eq + 1); }
+            if (k.equals("SESSDATA") || k.equals("bili_jct") || k.equals("DedeUserID")
+                    || k.equals("DedeUserID__ckMd5") || k.equals("sid")) {
+                Http.setCookie(k, v);
+            }
+        }
+        return Http.hasCookie("SESSDATA");
+    }
+
+    public static void logout() {
+        Http.clearCookies();
+    }
+
+    // ---------------- 首页 / 列表 ----------------
+
+    public static List<Video> recommend(int idx) throws IOException {
+        ensureBuvid();
+        JSONObject o;
+        try {
+            String url = wbi("/x/web-interface/wbi/index/top/feed/rcmd",
+                    "web_location", "1430650",
+                    "ps", "12",
+                    "fresh_idx", String.valueOf(idx),
+                    "fresh_type", "4",
+                    "feed_version", "V8",
+                    "fresh_idx_1h", String.valueOf(idx),
+                    "homepage_ver", "1",
+                    "brush", String.valueOf(idx));
+            o = Http.getJson(url);
+        } catch (Core.ApiError e) {
+            throw e;
+        } catch (Exception e) {
+            o = Http.getJson(API + "/x/web-interface/wbi/index/top/feed/rcmd?web_location=1430650&ps=12&fresh_idx="
+                    + idx + "&fresh_type=4&feed_version=V8&fresh_idx_1h=" + idx + "&homepage_ver=1");
+        }
+        JSONObject d = check(o);
+        ArrayList<Video> list = new ArrayList<Video>();
+        JSONArray arr = d.optJSONArray("item");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String gotoType = it.optString("goto", "av");
+                String bvid = it.optString("bvid", "");
+                if (bvid.isEmpty()) continue;
+                if (!gotoType.isEmpty() && !gotoType.equals("av") && !gotoType.equals("archive")) continue;
+                Video v = archive(it);
+                if (v.bvid.isEmpty()) continue;
+                list.add(v);
+            }
+        }
+        return list;
+    }
+
+    public static List<Video> popular(int pn) throws IOException {
+        ensureBuvid();
+        JSONObject d = check(Http.getJson(API + "/x/web-interface/popular?pn=" + pn + "&ps=20"));
+        ArrayList<Video> list = new ArrayList<Video>();
+        JSONArray arr = d.optJSONArray("list");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                Video v = archive(it);
+                if (!v.bvid.isEmpty()) list.add(v);
+            }
+        }
+        return list;
+    }
+
+    public static List<Video> ranking(int rid) throws IOException {
+        ensureBuvid();
+        JSONObject d = check(Http.getJson(API + "/x/web-interface/ranking/v2?rid=" + rid + "&type=all"));
+        ArrayList<Video> list = new ArrayList<Video>();
+        JSONArray arr = d.optJSONArray("list");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                Video v = archive(it);
+                if (!v.bvid.isEmpty()) list.add(v);
+            }
+        }
+        return list;
+    }
+
+    public static List<Video> related(String bvid) throws IOException {
+        ensureBuvid();
+        JSONObject o = Http.getJson(API + "/x/web-interface/archive/related?bvid=" + enc(bvid));
+        ArrayList<Video> list = new ArrayList<Video>();
+        if (o.optInt("code", -1) != 0) return list;
+        JSONArray arr = o.optJSONArray("data");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                Video v = archive(it);
+                if (!v.bvid.isEmpty()) list.add(v);
+            }
+        }
+        return list;
+    }
+
+    public static JSONObject view(String bvid) throws IOException {
+        ensureBuvid();
+        return check(Http.getJson(API + "/x/web-interface/view?bvid=" + enc(bvid)));
+    }
+
+    public static SearchResult search(String keyword, int page) throws IOException {
+        ensureBuvid();
+        JSONObject o;
+        try {
+            // 搜索接口不带 Cookie（匿名搜索最稳定，携带新 buvid 会返回空结果）
+            o = Http.getJsonAnon(wbi("/x/web-interface/wbi/search/type",
+                    "search_type", "video", "keyword", keyword, "page", String.valueOf(page), "page_size", "20"));
+        } catch (Core.ApiError e) {
+            throw e;
+        } catch (Exception e) {
+            o = Http.getJsonAnon(API + "/x/web-interface/wbi/search/type?search_type=video&keyword=" + enc(keyword) + "&page=" + page);
+        }
+        JSONObject d = check(o);
+        SearchResult r = new SearchResult();
+        r.numPages = d.optInt("numPages", 1);
+        r.numResults = d.optInt("numResults", 0);
+        JSONArray arr = d.optJSONArray("result");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.isEmpty()) continue;
+                Video v = new Video();
+                v.bvid = bvid;
+                v.aid = it.optLong("aid", 0);
+                v.title = Utils.stripHtml(it.optString("title", ""));
+                v.cover = Utils.normalizePic(it.optString("pic", ""));
+                v.author = it.optString("author", "");
+                v.mid = it.optLong("mid", 0);
+                v.play = it.optLong("play", 0);
+                v.danmaku = it.optLong("video_review", 0);
+                v.durationText = it.optString("duration", "");
+                v.durationSec = Utils.parseDur(v.durationText);
+                v.pubdate = it.optLong("pubdate", 0);
+                r.list.add(v);
+            }
+        }
+        return r;
+    }
+
+    public static List<String> hotSearch() throws IOException {
+        ArrayList<String> list = new ArrayList<String>();
+        JSONObject o = Http.getJson(API + "/x/web-interface/search/square?limit=10");
+        JSONObject d = o.optJSONObject("data");
+        if (d == null) return list;
+        JSONObject tr = d.optJSONObject("trending");
+        JSONArray arr = tr != null ? tr.optJSONArray("list") : d.optJSONArray("list");
+        if (arr != null) {
+            for (int i = 0; i < arr.length() && list.size() < 12; i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String k = it.optString("keyword", it.optString("show_name", ""));
+                if (!k.isEmpty()) list.add(k);
+            }
+        }
+        return list;
+    }
+
+    // ---------------- 播放 ----------------
+
+    /**
+     * 取播放地址：优先走 MP4 单文件直链（老视频可直接拿到 1080P）；
+     * 若 MP4 达不到目标清晰度，则自动改走 DASH（新视频 1080P 仅提供音视频分流），
+     * 由 Mp4Muxer 在本地低内存合成为单个 MP4 交给系统 MediaPlayer 硬解。
+     */
+    public static PlayInfo playurl(String bvid, long cid, int qn) throws IOException {
+        return playurl(bvid, cid, qn, false);
+    }
+
+    /** forceDash=true 时强制走 DASH 合流（仅用于真机/模拟器自测，正常播放为 false） */
+    public static PlayInfo playurl(String bvid, long cid, int qn, boolean forceDash) throws IOException {
+        ensureBuvid();
+        PlayInfo mp4 = null;
+        try { mp4 = mp4Playurl(bvid, cid, qn); } catch (IOException ignored) { }
+
+        // 需要 DASH 的两种情况：
+        // 1) MP4 拿不到目标清晰度（新视频 1080P 只有 DASH）；
+        // 2) MP4 列表里没有更高档位（新视频 accept_quality 只有 720P/360P），
+        //    也要查一次 DASH 以补全清晰度菜单，否则用户永远选不到 1080P/4K。
+        boolean needDash = forceDash || mp4 == null || mp4.quality < qn
+                || (mp4.quality < 80 && maxQuality(mp4.ids) <= mp4.quality);
+        PlayInfo dash = null;
+        if (needDash) {
+            try { dash = dashPlayurl(bvid, cid, qn); } catch (Exception ignored) { }
+        }
+        if (dash != null) {
+            if (forceDash || mp4 == null || dash.quality > mp4.quality) {
+                if (dash.timelength <= 0 && mp4 != null) dash.timelength = mp4.timelength;
+                if (mp4 != null) mergeQualityList(dash, mp4);
+                return dash;
+            }
+            // 当前播放仍用更快的 MP4 直链，但把 DASH 发现的 1080P/4K 档位补进菜单
+            mergeQualityList(mp4, dash);
+            return mp4;
+        }
+        if (mp4 != null) return mp4;
+        throw new IOException("没有可用的视频地址");
+    }
+
+    private static int maxQuality(List<Integer> ids) {
+        int m = 0;
+        for (int i = 0; i < ids.size(); i++) if (ids.get(i) != null && ids.get(i) > m) m = ids.get(i);
+        return m;
+    }
+
+    /** 把 src 中 dst 缺少的清晰度档位补进 dst，并按 qn 从高到低排序 */
+    private static void mergeQualityList(PlayInfo dst, PlayInfo src) {
+        for (int i = 0; i < src.ids.size(); i++) {
+            int id = src.ids.get(i);
+            if (id > 0 && !dst.ids.contains(id)) {
+                dst.ids.add(id);
+                dst.descs.add(i < src.descs.size() ? src.descs.get(i) : "");
+            }
+        }
+        ArrayList<int[]> order = new ArrayList<int[]>();
+        for (int i = 0; i < dst.ids.size(); i++) order.add(new int[]{i, dst.ids.get(i)});
+        java.util.Collections.sort(order, new java.util.Comparator<int[]>() {
+            @Override public int compare(int[] a, int[] b) { return Integer.compare(b[1], a[1]); }
+        });
+        ArrayList<Integer> ids = new ArrayList<Integer>();
+        ArrayList<String> descs = new ArrayList<String>();
+        for (int[] pair : order) {
+            ids.add(dst.ids.get(pair[0]));
+            descs.add(pair[0] < dst.descs.size() ? dst.descs.get(pair[0]) : "");
+        }
+        dst.ids.clear(); dst.ids.addAll(ids);
+        dst.descs.clear(); dst.descs.addAll(descs);
+    }
+
+    /** 尝试三种参数组合获取 MP4 单文件直链，取其中的最高清晰度。 */
+    private static PlayInfo mp4Playurl(String bvid, long cid, int qn) throws IOException {
+        PlayInfo best = null;
+        IOException lastErr = null;
+        for (int mode = 0; mode < 3 && (best == null || best.quality < qn); mode++) {
+            try {
+                String url;
+                if (mode == 0) {
+                    url = API + "/x/player/playurl?bvid=" + enc(bvid) + "&cid=" + cid + "&qn=" + qn
+                            + "&fnval=0&fnver=0&fourk=0&platform=html5&high_quality=1";
+                } else if (mode == 1) {
+                    TreeMap<String, String> p = new TreeMap<String, String>();
+                    p.put("bvid", bvid);
+                    p.put("cid", String.valueOf(cid));
+                    p.put("qn", String.valueOf(qn));
+                    p.put("fnval", "0");
+                    p.put("fnver", "0");
+                    p.put("fourk", "0");
+                    p.put("platform", "html5");
+                    p.put("high_quality", "1");
+                    url = wbiMap("/x/player/wbi/playurl", p);
+                } else {
+                    url = API + "/x/player/playurl?bvid=" + enc(bvid) + "&cid=" + cid + "&qn=" + qn
+                            + "&fnval=0&fnver=0&fourk=1&platform=web&high_quality=1";
+                }
+                PlayInfo cur = parsePlayInfo(check(Http.getJson(url)));
+                if (best == null || cur.quality > best.quality) best = cur;
+                // 三种 MP4 参数共用同一清晰度池：若首个结果里根本没有目标档位，
+                // 说明该视频的 1080P 只在 DASH 里，直接交给 DASH 取流，省掉两次无谓请求
+                if (!cur.ids.contains(qn)) break;
+            } catch (IOException e) {
+                lastErr = e;
+            }
+        }
+        if (best == null) throw lastErr != null ? lastErr : new IOException("没有可用的视频地址");
+        return best;
+    }
+
+    /** 获取 DASH 音视频分流地址（H.264 + AAC），供 Mp4Muxer 本地合成。 */
+    private static PlayInfo dashPlayurl(String bvid, long cid, int qn) throws IOException {
+        TreeMap<String, String> p = new TreeMap<String, String>();
+        p.put("bvid", bvid);
+        p.put("cid", String.valueOf(cid));
+        p.put("qn", String.valueOf(qn));
+        p.put("fnval", "4048");
+        p.put("fnver", "0");
+        p.put("fourk", "1");
+        p.put("platform", "web");
+        p.put("high_quality", "1");
+        JSONObject d = null;
+        IOException lastErr = null;
+        // 先走 WBI 签名接口，失败再用旧接口兜底（部分账号/节点对 WBI 风控更严）
+        for (int attempt = 0; attempt < 2 && d == null; attempt++) {
+            try {
+                String url;
+                if (attempt == 0) {
+                    url = wbiMap("/x/player/wbi/playurl", p);
+                } else {
+                    StringBuilder sb = new StringBuilder(API + "/x/player/playurl?");
+                    for (Map.Entry<String, String> e : p.entrySet()) {
+                        if ("wts".equals(e.getKey())) continue;
+                        sb.append(enc(e.getKey())).append('=').append(enc(e.getValue())).append('&');
+                    }
+                    url = sb.toString();
+                }
+                d = check(Http.getJson(url));
+            } catch (IOException e) {
+                lastErr = e;
+            }
+        }
+        if (d == null) throw lastErr != null ? lastErr : new IOException("DASH 取流失败");
+        JSONObject dash = d.optJSONObject("dash");
+        if (dash == null) return null;
+        JSONArray vids = dash.optJSONArray("video");
+        JSONArray aids = dash.optJSONArray("audio");
+        if (vids == null || vids.length() == 0 || aids == null || aids.length() == 0) return null;
+
+        // 选择目标清晰度：优先在 H.264(avc1) 轨道里取不超过 qn 的最高档
+        // （ARMv7 低配设备只有 H.264 硬解可靠；HEVC/AV1 仅在没有 avc1 时兜底）
+        int target = -1;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < vids.length(); i++) {
+                JSONObject it = vids.optJSONObject(i);
+                if (it == null) continue;
+                boolean avc = it.optString("codecs", "").startsWith("avc1");
+                if (pass == 0 ? !avc : avc) continue;
+                int id = it.optInt("id", 0);
+                if (id <= 0 || id > qn) continue;
+                if (id > target) target = id;
+            }
+            if (target > 0) break;
+        }
+        if (target < 0) {
+            for (int i = 0; i < vids.length(); i++) {
+                JSONObject it = vids.optJSONObject(i);
+                if (it == null) continue;
+                int id = it.optInt("id", 0);
+                if (id > 0 && (target < 0 || id < target)) target = id;
+            }
+        }
+        if (target < 0) return null;
+
+        PlayInfo info = new PlayInfo();
+        info.dash = true;
+        info.quality = target;
+        info.timelength = d.optLong("timelength", 0);
+        // H.264 候选优先
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < vids.length(); i++) {
+                JSONObject it = vids.optJSONObject(i);
+                if (it == null || it.optInt("id", 0) != target) continue;
+                String codec = it.optString("codecs", "");
+                boolean avc = codec.startsWith("avc1");
+                if ((pass == 0) != avc) continue;
+                addUrlCandidates(info.dashVideoUrls, it);
+            }
+        }
+        // 音频轨：优先 mp4a.40.2，按码率从高到低
+        for (int pass = 0; pass < 2; pass++) {
+            ArrayList<JSONObject> cands = new ArrayList<JSONObject>();
+            for (int i = 0; i < aids.length(); i++) {
+                JSONObject it = aids.optJSONObject(i);
+                if (it == null) continue;
+                boolean aac = it.optString("codecs", "").startsWith("mp4a");
+                if ((pass == 0) == aac) cands.add(it);
+            }
+            java.util.Collections.sort(cands, new java.util.Comparator<JSONObject>() {
+                @Override public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(b.optLong("bandwidth", 0), a.optLong("bandwidth", 0));
+                }
+            });
+            for (JSONObject it : cands) addUrlCandidates(info.dashAudioUrls, it);
+        }
+        if (info.dashVideoUrls.isEmpty() || info.dashAudioUrls.isEmpty()) return null;
+
+        // 用 support_formats / accept_description 构建完整清晰度列表（含 1080P/1080P+/4K）
+        JSONArray sf = d.optJSONArray("support_formats");
+        JSONArray aq = d.optJSONArray("accept_quality");
+        JSONArray ad = d.optJSONArray("accept_description");
+        if (sf != null && sf.length() > 0) {
+            ArrayList<int[]> order = new ArrayList<int[]>();
+            for (int i = 0; i < sf.length(); i++) {
+                JSONObject it = sf.optJSONObject(i);
+                if (it == null) continue;
+                order.add(new int[]{i, it.optInt("quality", 0)});
+            }
+            java.util.Collections.sort(order, new java.util.Comparator<int[]>() {
+                @Override public int compare(int[] a, int[] b) { return Integer.compare(b[1], a[1]); }
+            });
+            for (int[] pair : order) {
+                JSONObject it = sf.optJSONObject(pair[0]);
+                String desc = it.optString("new_description", it.optString("display_desc", ""));
+                if (desc.isEmpty()) desc = it.optString("display_desc", "");
+                if (desc.isEmpty()) desc = "清晰度 " + pair[1];
+                info.ids.add(pair[1]);
+                info.descs.add(desc);
+            }
+        } else if (aq != null) {
+            for (int i = 0; i < aq.length(); i++) {
+                info.ids.add(aq.optInt(i));
+                info.descs.add(ad != null && i < ad.length() ? ad.optString(i, "") : "");
+            }
+        }
+        return info;
+    }
+
+    private static void addUrlCandidates(List<String> out, JSONObject stream) {
+        String u = stream.optString("base_url", "");
+        if (!u.isEmpty() && !out.contains(u)) out.add(u);
+        JSONArray bk = stream.optJSONArray("backup_url");
+        if (bk != null) {
+            for (int i = 0; i < bk.length(); i++) {
+                String b = bk.optString(i, "");
+                if (!b.isEmpty() && !out.contains(b)) out.add(b);
+            }
+        }
+    }
+
+    private static PlayInfo parsePlayInfo(JSONObject d) throws IOException {
+        PlayInfo p = new PlayInfo();
+        p.quality = d.optInt("quality", 0);
+        p.timelength = d.optLong("timelength", 0);
+        JSONArray aq = d.optJSONArray("accept_quality");
+        JSONArray ad = d.optJSONArray("accept_description");
+        if (aq != null) {
+            for (int i = 0; i < aq.length(); i++) p.ids.add(aq.optInt(i));
+        }
+        if (ad != null) {
+            for (int i = 0; i < ad.length(); i++) p.descs.add(ad.optString(i, ""));
+        }
+        JSONArray du = d.optJSONArray("durl");
+        if (du != null) {
+            for (int i = 0; i < du.length(); i++) {
+                JSONObject it = du.optJSONObject(i);
+                if (it == null) continue;
+                String u = it.optString("url", "");
+                if (u.isEmpty()) continue;
+                p.urls.add(u);
+                JSONArray bk = it.optJSONArray("backup_url");
+                p.backupUrls.add(bk != null && bk.length() > 0 ? bk.optString(0, "") : "");
+            }
+        }
+        if (p.urls.isEmpty()) throw new IOException("没有可用的视频地址");
+        return p;
+    }
+
+    public static List<DanmakuItem> danmaku(long cid) throws IOException {
+        byte[] raw = Http.getBytes(API + "/x/v1/dm/list.so?oid=" + cid);
+        String xml = Http.maybeDecompress(raw);
+        return DanmakuItem.parseXml(xml);
+    }
+
+    public static void reportHistory(long aid, long cid, long progressMs, long playedSec) {
+        try {
+            String form = "aid=" + aid + "&cid=" + cid + "&progress=" + progressMs + "&played_time=" + playedSec + "&csrf=" + enc(csrf());
+            Http.postJson(API + "/x/v2/history/report", form);
+        } catch (Exception ignored) { }
+    }
+
+    // ---------------- 互动 ----------------
+
+    public static void like(long aid, int like) throws IOException {
+        String form = "aid=" + aid + "&like=" + like + "&csrf=" + enc(csrf());
+        check(Http.postJson(API + "/x/web-interface/archive/like", form));
+    }
+
+    public static void coin(long aid) throws IOException {
+        String form = "aid=" + aid + "&multiply=1&select_like=0&csrf=" + enc(csrf());
+        check(Http.postJson(API + "/x/web-interface/coin/add", form));
+    }
+
+    public static void sendDanmaku(String bvid, long cid, String msg, long progressMs) throws IOException {
+        String form = "type=1&oid=" + cid + "&msg=" + enc(msg) + "&bvid=" + enc(bvid) + "&progress=" + progressMs
+                + "&mode=1&fontsize=25&pool=0&color=16777215&csrf=" + enc(csrf());
+        check(Http.postJson(API + "/x/v2/dm/post", form));
+    }
+
+    public static void favAdd(long aid, long mid) throws IOException {
+        long fid = Prefs.getInt("fav_default_id", 0);
+        if (fid == 0) {
+            List<Folder> fs = favFolders(mid);
+            if (fs.isEmpty()) throw new IOException("没有可用的收藏夹");
+            fid = fs.get(0).id;
+            Prefs.putInt("fav_default_id", (int) fid);
+        }
+        String form = "rid=" + aid + "&type=2&add_media_ids=" + fid + "&del_media_ids=&csrf=" + enc(csrf());
+        check(Http.postJson(API + "/x/v3/fav/resource/deal", form));
+    }
+
+    // ---------------- 历史 / 收藏 / 关注 / 动态 ----------------
+
+    public static List<Video> onlineHistory() throws IOException {
+        ensureBuvid();
+        JSONObject d = check(Http.getJson(API + "/x/web-interface/history/cursor?ps=30&business=archive"));
+        ArrayList<Video> list = new ArrayList<Video>();
+        JSONArray arr = d.optJSONArray("list");
+        if (arr == null) return list;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject it = arr.optJSONObject(i);
+            if (it == null) continue;
+            JSONObject h = it.optJSONObject("history");
+            if (h == null) continue;
+            String biz = h.optString("business", "archive");
+            String bvid = h.optString("bvid", it.optString("bvid", ""));
+            if (bvid.isEmpty()) continue;
+            if (!biz.isEmpty() && !biz.equals("archive")) continue;
+            Video v = new Video();
+            v.bvid = bvid;
+            v.title = it.optString("title", "");
+            v.cover = Utils.normalizePic(it.optString("cover", ""));
+            v.aid = h.optLong("oid", 0);
+            v.cid = h.optLong("cid", 0);
+            v.durationSec = it.optLong("duration", 0);
+            v.author = it.optString("author_name", "");
+            long prog = it.optLong("progress", -1);
+            v.progressSec = prog > 0 ? prog / 1000 : -1;
+            v.ts = it.optLong("view_at", 0);
+            list.add(v);
+        }
+        return list;
+    }
+
+    public static List<Folder> favFolders(long mid) throws IOException {
+        ensureBuvid();
+        JSONObject o = Http.getJson(API + "/x/v3/fav/folder/created/list-all?up_mid=" + mid);
+        check(o);
+        JSONObject d = o.optJSONObject("data");
+        JSONArray arr = d != null ? d.optJSONArray("list") : null;
+        if (arr == null) arr = o.optJSONArray("data");
+        ArrayList<Folder> list = new ArrayList<Folder>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                Folder f = new Folder();
+                f.id = it.optLong("id", it.optLong("fid", 0));
+                f.title = it.optString("title", it.optString("name", "收藏夹"));
+                f.count = it.optInt("media_count", 0);
+                if (f.id != 0) list.add(f);
+            }
+        }
+        return list;
+    }
+
+    public static FavPage favVideos(long mediaId, int pn) throws IOException {
+        ensureBuvid();
+        JSONObject d = check(Http.getJson(API + "/x/v3/fav/resource/list?media_id=" + mediaId + "&pn=" + pn + "&ps=20&platform=web"));
+        FavPage p = new FavPage();
+        p.hasMore = d.optBoolean("has_more", false);
+        JSONObject info = d.optJSONObject("info");
+        if (info != null) p.title = info.optString("title", "");
+        JSONArray arr = d.optJSONArray("medias");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.isEmpty()) continue;
+                Video v = new Video();
+                v.bvid = bvid;
+                v.aid = it.optLong("id", 0);
+                v.title = it.optString("title", "");
+                v.cover = Utils.normalizePic(it.optString("cover", ""));
+                v.durationSec = it.optLong("duration", 0);
+                JSONObject up = it.optJSONObject("upper");
+                if (up != null) v.author = up.optString("name", "");
+                JSONObject cnt = it.optJSONObject("cnt_info");
+                if (cnt != null) {
+                    v.play = cnt.optLong("play", 0);
+                    v.danmaku = cnt.optLong("danmaku", 0);
+                }
+                p.list.add(v);
+            }
+        }
+        return p;
+    }
+
+    public static List<User> followings(long mid, int pn) throws IOException {
+        return followings(mid, pn, 20);
+    }
+
+    public static List<User> followings(long mid, int pn, int ps) throws IOException {
+        ensureBuvid();
+        JSONObject d = check(Http.getJson(API + "/x/relation/followings?vmid=" + mid + "&pn=" + pn + "&ps=" + ps + "&order=desc"));
+        ArrayList<User> list = new ArrayList<User>();
+        JSONArray arr = d.optJSONArray("list");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                User u = new User();
+                u.mid = it.optLong("mid", 0);
+                u.name = it.optString("uname", "");
+                u.face = Utils.normalizePic(it.optString("face", ""));
+                u.sign = it.optString("sign", "");
+                if (u.mid != 0) list.add(u);
+            }
+        }
+        return list;
+    }
+
+    private static DynamicPage parseDynamic(JSONObject o) throws IOException {
+        JSONObject d = check(o);
+        DynamicPage p = new DynamicPage();
+        p.hasMore = d.optBoolean("has_more", false);
+        p.offset = d.optString("offset", "");
+        JSONArray arr = d.optJSONArray("items");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                JSONObject modules = it.optJSONObject("modules");
+                if (modules == null) continue;
+                JSONObject dyn = modules.optJSONObject("module_dynamic");
+                if (dyn == null) continue;
+                JSONObject major = dyn.optJSONObject("major");
+                JSONObject arc = major == null ? null : major.optJSONObject("archive");
+                if (arc == null) continue;
+                String bvid = arc.optString("bvid", "");
+                if (bvid.isEmpty()) continue;
+                Video v = new Video();
+                v.bvid = bvid;
+                v.aid = arc.optLong("aid", 0);
+                v.cid = arc.optLong("cid", 0);
+                v.title = Utils.stripHtml(arc.optString("title", ""));
+                v.cover = Utils.normalizePic(arc.optString("cover", ""));
+                String dt = arc.optString("duration_text", "");
+                v.durationText = dt;
+                v.durationSec = Utils.parseDur(dt);
+                if (v.durationSec == 0) v.durationSec = arc.optLong("duration", 0);
+                JSONObject author = modules.optJSONObject("module_author");
+                if (author != null) {
+                    v.author = author.optString("name", "");
+                    v.mid = author.optLong("mid", 0);
+                    v.pubTimeText = author.optString("pub_time_text", "");
+                    long pt = author.optLong("pub_time", 0);
+                    if (pt > 0) v.pubdate = pt;
+                    if (v.pubTimeText.isEmpty()) v.pubTimeText = Utils.relTime(pt);
+                }
+                JSONObject st = arc.optJSONObject("stat");
+                if (st != null) {
+                    v.play = st.optLong("play", 0);
+                    v.danmaku = st.optLong("danmaku", 0);
+                }
+                p.list.add(v);
+            }
+        }
+        return p;
+    }
+
+    public static DynamicPage dynamic(String offset) throws IOException {
+        ensureBuvid();
+        JSONObject o = Http.getJson(API + "/x/polymer/web-dynamic/v1/feed/all?type=video&page=1&offset=" + enc(offset) + "&features=itemOpusStyle");
+        return parseDynamic(o);
+    }
+
+    public static DynamicPage spaceDynamic(long mid) throws IOException {
+        return spaceDynamic(mid, "");
+    }
+
+    public static DynamicPage spaceDynamic(long mid, String offset) throws IOException {
+        ensureBuvid();
+        String u = API + "/x/polymer/web-dynamic/v1/feed/space?host_mid=" + mid
+                + "&type=video&offset=" + enc(offset) + "&features=itemOpusStyle";
+        return parseDynamic(Http.getJson(u));
+    }
+}
