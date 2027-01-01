@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.3.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.3`（versionCode 21，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.4.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.4`（versionCode 22，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,15 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.3（当前）
+### v1.3.4（当前）
+- **彻底修复 1080P「有声音黑屏」**：真机诊断显示 `exo ready dur=183633 real=0x0 qn=80`——1080P DASH 轨实际是 HEVC/AV1，ExoPlayer 在无硬解支持时静默丢弃视频轨，只留 AAC 音频在播。
+  1. `Api.dashPlayurl` 改为**只选 H.264(avc1) 视频轨**，不再对 HEVC/AV1 做任何兜底：若所选清晰度没有 avc1 轨，自动回退到可硬解的最高档位（如 720P H.264），保证有画面；
+  2. ExoPlayer 显式设置 `preferredVideoMimeType = video/avc`；
+  3. 新增**黑屏看门狗**：起播 2.5 秒后若仍检测不到视频尺寸，立即判定黑屏并**直接降级清晰度**（不再浪费时间轮换 CDN / 本地合流）；
+  4. DASH 请求头去掉 `Origin`、Referer 改为具体视频页，降低 edge 节点 403 概率；播放诊断日志补充实际编码与视频线路 host。
+- 继承 v1.3.3 全部能力（边下边播、进度条、抗 CDN 滞后的检查更新）。
+
+### v1.3.3
 - **修复 1.3.1 检查更新仍误判"已是最新"**（两处）：
   1. update.json 三镜像改为**全部查询、取版本最新的一条**——此前第一个成功即返回，fastly 缓存滞后（18/1.3.0）时遮住了 raw 的新版本（20/1.3.2）；
   2. Release 比 update.json 新时，触发版本号改为「max(update.json 版本号, 当前已装版本号) + 1」——此前用 update.json+1，当 CDN 滞后到比已装版本还旧时算出 ≤当前 的值，照样误判。

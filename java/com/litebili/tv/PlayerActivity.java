@@ -52,6 +52,8 @@ import com.google.android.exoplayer2.extractor.DefaultExtractorsFactory;
 import com.google.android.exoplayer2.source.MergingMediaSource;
 import com.google.android.exoplayer2.source.ProgressiveMediaSource;
 import com.google.android.exoplayer2.source.MediaSource;
+import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
+import com.google.android.exoplayer2.util.MimeTypes;
 import com.google.android.exoplayer2.upstream.DataSource;
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
 import com.google.android.exoplayer2.upstream.FileDataSource;
@@ -149,6 +151,20 @@ public class PlayerActivity extends Activity {
                 Dbg.log("prepare timeout");
                 onMpError(-110, 0);
             }
+        }
+    };
+
+    /**
+     * 黑屏看门狗：STATE_READY 后若一直没有视频尺寸（realW=0），说明视频轨未被解码，
+     * 音频照常播放即"有声音黑屏"。直接触发清晰度降级，避免长时间黑屏无声提示。
+     */
+    private final Runnable videoCheck = new Runnable() {
+        @Override public void run() {
+            if (dead || exo == null || !prepared) return;
+            if (realW > 0 && realH > 0) return;
+            Dbg.log("black screen watchdog: no video size, qn=" + curQn + " tag=" + exoTag
+                    + " v=" + (dashV.isEmpty() ? "?" : hostOf(dashV.get(Math.min(dashIdx, dashV.size() - 1)))));
+            onMpError(1, -90);
         }
     };
 
@@ -916,18 +932,19 @@ public class PlayerActivity extends Activity {
         } catch (Throwable t) { return "?"; }
     }
 
-    /** DASH CDN 请求头：必须带 UA + Referer，否则防盗链 403；允许 http/https 重定向 */
+    /** DASH CDN 请求头：带 UA + 具体视频页 Referer；不额外发 Origin（部分 edge 节点会因 Origin 直接 403） */
     private DataSource.Factory dashHttpFactory() {
         Map<String, String> hdr = new HashMap<String, String>();
-        hdr.put("Referer", "https://www.bilibili.com/");
-        hdr.put("Origin", "https://www.bilibili.com");
+        hdr.put("Referer", bvid.isEmpty() ? "https://www.bilibili.com/"
+                : "https://www.bilibili.com/video/" + bvid + "/");
         hdr.put("Accept", "*/*");
+        hdr.put("Accept-Encoding", "identity");
         return new DefaultHttpDataSource.Factory()
                 .setUserAgent(Http.UA)
                 .setDefaultRequestProperties(hdr)
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(10000)
-                .setReadTimeoutMs(30000);
+                .setConnectTimeoutMs(8000)
+                .setReadTimeoutMs(20000);
     }
 
     /** 流式失败兜底：下载两条流并本地合流为单个 MP4（慢但最可靠） */
@@ -1012,7 +1029,12 @@ public class PlayerActivity extends Activity {
         try {
             exoTag = tag;
             Dbg.log("exo start " + tag + " at=" + startPos);
+            DefaultTrackSelector ts = new DefaultTrackSelector(this);
+            ts.setParameters(new DefaultTrackSelector.ParametersBuilder(this)
+                    .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+                    .build());
             SimpleExoPlayer p = new SimpleExoPlayer.Builder(this)
+                    .setTrackSelector(ts)
                     .setLoadControl(loadControl())
                     .build();
             p.setVideoSurfaceView(surface);
@@ -1026,14 +1048,18 @@ public class PlayerActivity extends Activity {
                         long dur = exo.getDuration();
                         VideoSize vsz = exo.getVideoSize();
                         if (vsz.width > 0) { realW = vsz.width; realH = vsz.height; }
-                        Dbg.log("exo ready dur=" + dur + " real=" + realW + "x" + realH + " qn=" + curQn);
+                        Dbg.log("exo ready dur=" + dur + " real=" + realW + "x" + realH
+                                + " qn=" + curQn + " tag=" + exoTag);
                         if (dur > 0) segmentDur = dur;
                         exo.setPlayWhenReady(true);
                         if (Build.VERSION.SDK_INT >= 23 && Math.abs(speed - 1f) > 0.01f)
                             exo.setPlaybackParameters(new PlaybackParameters(speed));
                         lastPosMs = startPos;
                         completed = false;
-                        showOsd(realW + "x" + realH + " · " + qualityLabel(curQn));
+                        // 若无视频尺寸，2500ms 后判定黑屏并直接降级清晰度
+                        H.removeCallbacks(videoCheck);
+                        if (realW <= 0) H.postDelayed(videoCheck, 2500);
+                        showOsd((realW > 0 ? realW + "x" + realH : "画面就绪中") + " · " + qualityLabel(curQn));
                         updatePlayBtn();
                         updateProgress(currentPos(), totalMs());
                         danmaku.setPlayState(currentPos(), true);
@@ -1054,6 +1080,10 @@ public class PlayerActivity extends Activity {
 
                 @Override public void onVideoSizeChanged(VideoSize vs) {
                     realW = vs.width; realH = vs.height;
+                    if (realW > 0 && realH > 0) {
+                        H.removeCallbacks(videoCheck);
+                        Dbg.log("exo videoSize=" + realW + "x" + realH + " qn=" + curQn);
+                    }
                 }
             });
             exo = p;
@@ -1139,11 +1169,36 @@ public class PlayerActivity extends Activity {
                 + " qn=" + requestQn + " curQn=" + curQn
                 + " url=" + (durlIdx < durls.size() ? durls.get(durlIdx) : "?"));
         Dbg.log("mpError what=" + what + " extra=" + extra + " req=" + requestQn
-                + " real=" + realW + "x" + realH
-                + " url=" + (durlIdx < durls.size() ? durls.get(durlIdx) : "?"));
+                + " cur=" + curQn + " real=" + realW + "x" + realH + " tag=" + exoTag
+                + " url=" + (dashStream && !dashV.isEmpty()
+                    ? hostOf(dashV.get(Math.min(dashIdx, dashV.size() - 1)))
+                    : (durlIdx < durls.size() ? hostOf(durls.get(durlIdx)) : "?")));
         releasePlayer();
         showBuffering(false);
         if (dead || errorShowing) return;
+        // 黑屏看门狗触发：视频轨不支持/未渲染，纯声音黑屏。
+        // 直接降级到可硬解的清晰度，不要浪费时间轮换 CDN 或本地合流。
+        if (extra == -90) {
+            Dbg.log("black screen -> downgrade quality directly");
+            if (fallbackTried == 0 && requestQn > 64) {
+                fallbackTried = 1;
+                requestQn = 64;
+                startAtMs = lastPosMs;
+                Ui.toast(this, "该清晰度仅提供本机不支持的编码，已自动切换 720P");
+                loadPlayurl();
+                return;
+            }
+            if (fallbackTried <= 1 && requestQn > 16) {
+                fallbackTried = 2;
+                requestQn = 16;
+                startAtMs = lastPosMs;
+                Ui.toast(this, "画面解码失败，已自动切换 360P");
+                loadPlayurl();
+                return;
+            }
+            showError("当前视频画面无法在本机解码，请切换其他视频", true);
+            return;
+        }
         // DASH 流式播放出错：先换下一条 CDN 候选，候选用尽再回退"下载+本地合流"，
         // 兜底合流也失败才走清晰度降级
         if (dashStream && !dashV.isEmpty() && !dashA.isEmpty()) {
@@ -1202,6 +1257,9 @@ public class PlayerActivity extends Activity {
 
     private void releasePlayer() {
         H.removeCallbacks(prepTimeout);
+        H.removeCallbacks(videoCheck);
+        realW = 0;
+        realH = 0;
         SimpleExoPlayer e = exo;
         exo = null;
         prepared = false;

@@ -553,28 +553,17 @@ public class Api {
         JSONArray aids = dash.optJSONArray("audio");
         if (vids == null || vids.length() == 0 || aids == null || aids.length() == 0) return null;
 
-        // 选择目标清晰度：优先在 H.264(avc1) 轨道里取不超过 qn 的最高档
-        // （ARMv7 低配设备只有 H.264 硬解可靠；HEVC/AV1 仅在没有 avc1 时兜底）
+        // 只选择 H.264(avc1) 视频轨：联发科 9 系列 ARMv7 只支持 H.264 硬解，
+        // HEVC(hvc1/hev1)/AV1(av01) 会被 ExoPlayer 静默丢弃视频轨，
+        // 表现为"有声音黑屏 + real=0x0"。宁可自动降级到可硬解的 720P H.264，
+        // 也绝不把不支持编码的 1080P 当作可播档位返回。
         int target = -1;
-        for (int pass = 0; pass < 2; pass++) {
-            for (int i = 0; i < vids.length(); i++) {
-                JSONObject it = vids.optJSONObject(i);
-                if (it == null) continue;
-                boolean avc = it.optString("codecs", "").startsWith("avc1");
-                if (pass == 0 ? !avc : avc) continue;
-                int id = it.optInt("id", 0);
-                if (id <= 0 || id > qn) continue;
-                if (id > target) target = id;
-            }
-            if (target > 0) break;
-        }
-        if (target < 0) {
-            for (int i = 0; i < vids.length(); i++) {
-                JSONObject it = vids.optJSONObject(i);
-                if (it == null) continue;
-                int id = it.optInt("id", 0);
-                if (id > 0 && (target < 0 || id < target)) target = id;
-            }
+        for (int i = 0; i < vids.length(); i++) {
+            JSONObject it = vids.optJSONObject(i);
+            if (it == null || !it.optString("codecs", "").startsWith("avc1")) continue;
+            int id = it.optInt("id", 0);
+            if (id <= 0 || id > qn) continue;
+            if (id > target) target = id;
         }
         if (target < 0) return null;
 
@@ -582,16 +571,12 @@ public class Api {
         info.dash = true;
         info.quality = target;
         info.timelength = d.optLong("timelength", 0);
-        // H.264 候选优先
-        for (int pass = 0; pass < 2; pass++) {
-            for (int i = 0; i < vids.length(); i++) {
-                JSONObject it = vids.optJSONObject(i);
-                if (it == null || it.optInt("id", 0) != target) continue;
-                String codec = it.optString("codecs", "");
-                boolean avc = codec.startsWith("avc1");
-                if ((pass == 0) != avc) continue;
-                addUrlCandidates(info.dashVideoUrls, it);
-            }
+        // 只取目标清晰度的 avc1 视频轨地址
+        for (int i = 0; i < vids.length(); i++) {
+            JSONObject it = vids.optJSONObject(i);
+            if (it == null || it.optInt("id", 0) != target) continue;
+            if (!it.optString("codecs", "").startsWith("avc1")) continue;
+            addUrlCandidates(info.dashVideoUrls, it);
         }
         // 音频轨：优先 mp4a.40.2，按码率从高到低
         for (int pass = 0; pass < 2; pass++) {
