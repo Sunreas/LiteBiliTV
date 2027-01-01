@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.0.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.0`（versionCode 18，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.1.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.1`（versionCode 19，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,11 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.0（当前）
+### v1.3.1（当前）
+- **修复"检查更新提示已是最新"**：jsDelivr 主站（cdn.jsdelivr.net）对 update.json 的缓存刷新明显滞后于 fastly 与 raw 通道，1.2.3 的混合逻辑在 update.json 滞后时会误判为最新。现改为**双通道版本比较、谁新用谁**：Releases 的 tag 比 update.json 新时直接采用 Release 资产（版本号取 update.json+1 触发下载）；同时把缓存刷新最快的 fastly 通道调到第一位。语义化版本（1.2.3 < 1.3.0）逐段数值比较。
+- 继承 v1.3.0 全部能力：1080P/4K 边下边播、三级兜底、本地合流兜底模式。
+
+### v1.3.0
 - **1080P/4K 改为边下边播（秒开）**：不再"下载+合流完整文件后才能播放"。现在直接把 DASH 的视频流 + 音频流两条 fMP4 交给 ExoPlayer `MergingMediaSource` 流式播放（fMP4 分片天然支持流式），起播即播、随看随下，无需等待整片缓存（此前 443MB 的视频要等几十秒甚至更久）。
 - **三级兜底**：流式播放出错 → 自动换下一条 CDN 候选线路 → 候选用尽回退"下载+本地合流"（Mp4Muxer 保留为兜底，进度提示会注明"流式线路不稳，已切换完整下载"）→ 合流也失败才按清晰度逐级降级。
 - 播放控制（快进快退/倍速/续播/清晰度切换/弹幕同步/实际分辨率 OSD）在流式路径下全部可用；seek 依赖 m4s 自带 sidx 索引，拖动精准。

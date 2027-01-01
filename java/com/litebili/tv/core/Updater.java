@@ -26,8 +26,9 @@ public final class Updater {
     private static final String RELEASE_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
 
     private static final String[] BASES = {
-            "https://cdn.jsdelivr.net/gh/" + REPO + "@main/",
+            // fastly 集群缓存刷新比主站 cdn.jsdelivr.net 及时的多，放第一位
             "https://fastly.jsdelivr.net/gh/" + REPO + "@main/",
+            "https://cdn.jsdelivr.net/gh/" + REPO + "@main/",
             "https://raw.githubusercontent.com/" + REPO + "/main/"
     };
 
@@ -50,12 +51,21 @@ public final class Updater {
         try { ui = fromUpdateJson(); } catch (IOException e) { errJson = e; }
         try { ri = fromReleaseApi(); } catch (IOException e) { errRel = e; }
 
-        // 两边都有且版本一致：Release 资产优先（正式发布链接），说明取 Release 正文
-        if (ui != null && ri != null && sameName(ui.versionName, ri.versionName)) {
-            ui.apkUrl = ri.apkUrl;
-            ui.apkName = ri.apkName;
-            if (ri.notes.length() > 0) ui.notes = ri.notes;
-            ui.fromRelease = true;
+        // 两边都有：比较版本号，谁新用谁——update.json 各 CDN 缓存刷新时间不一致，
+        // 可能滞后于 Releases；Release 更新时直接采用 Release 资产
+        if (ui != null && ri != null) {
+            int cmp = compareVer(ri.versionName, ui.versionName);
+            if (cmp > 0) {
+                ri.versionCode = ui.versionCode + 1; // 保证触发下载
+                return ri;
+            }
+            if (cmp == 0) {
+                ui.apkUrl = ri.apkUrl;
+                ui.apkName = ri.apkName;
+                if (ri.notes.length() > 0) ui.notes = ri.notes;
+                ui.fromRelease = true;
+                return ui;
+            }
             return ui;
         }
         if (ui != null) return ui;
@@ -73,6 +83,29 @@ public final class Updater {
     private static boolean sameName(String a, String b) {
         return a != null && b != null && a.replace("v", "").replace("V", "")
                 .equalsIgnoreCase(b.replace("v", "").replace("V", ""));
+    }
+
+    /** 语义化版本比较：a>b 返回 1，相等返回 0，a<b 返回 -1；无法解析的段按 0 处理 */
+    static int compareVer(String a, String b) {
+        if (sameName(a, b)) return 0;
+        int[] va = parseVer(a), vb = parseVer(b);
+        for (int i = 0; i < Math.max(va.length, vb.length); i++) {
+            int x = i < va.length ? va[i] : 0;
+            int y = i < vb.length ? vb[i] : 0;
+            if (x != y) return x > y ? 1 : -1;
+        }
+        return 0;
+    }
+
+    private static int[] parseVer(String s) {
+        if (s == null) return new int[0];
+        String t = s.replace("v", "").replace("V", "").trim();
+        String[] parts = t.split("[.\\-+]");
+        int[] out = new int[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            try { out[i] = Integer.parseInt(parts[i].trim()); } catch (Exception e) { out[i] = 0; }
+        }
+        return out;
     }
 
     /** 通道 1：仓库 update.json（三镜像轮询） */

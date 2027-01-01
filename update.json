@@ -1,6 +1,6 @@
 {
-  "versionCode": 18,
-  "versionName": "1.3.0",
-  "notes": "1080P/4K 改为边下边播（秒开）：DASH 双流直接交给 ExoPlayer 流式播放，不再等整片下载；流式失败自动换 CDN 线路，再回退本地合流兜底",
-  "apk": "apk/LiteBiliTV-1.3.0.apk"
+  "versionCode": 19,
+  "versionName": "1.3.1",
+  "notes": "修复检查更新误判最新：双通道版本比较谁新用谁，fastly 通道优先；继承 1.3.0 边下边播",
+  "apk": "apk/LiteBiliTV-1.3.1.apk"
 }
