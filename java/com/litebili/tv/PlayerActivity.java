@@ -55,7 +55,9 @@ import com.google.android.exoplayer2.source.MediaSource;
 import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.util.MimeTypes;
 import com.google.android.exoplayer2.upstream.DataSource;
+import com.google.android.exoplayer2.upstream.DataSpec;
 import com.google.android.exoplayer2.upstream.DefaultHttpDataSource;
+import com.google.android.exoplayer2.upstream.HttpDataSource;
 import com.google.android.exoplayer2.upstream.FileDataSource;
 import com.google.android.exoplayer2.video.VideoSize;
 import com.litebili.tv.ui.DanmakuView;
@@ -64,6 +66,7 @@ import com.litebili.tv.ui.ProgressView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -96,6 +99,8 @@ public class PlayerActivity extends Activity {
     private int muxVariant = 0;
     /** CDN 抖动重试轮次（下载全部线路失败后换新地址重试） */
     private int cdnRound = 0;
+    /** 流式全部 CDN 候选失败后，重新请求 playurl 换新签名地址重试的轮次 */
+    private int streamRetryRound = 0;
     /** DASH 合流文件专用：ExoPlayer（自带提取器 + MediaCodec），绕开系统 MediaPlayer 兼容性问题 */
     private SimpleExoPlayer exo;
     private long exoStart = 0;
@@ -932,19 +937,62 @@ public class PlayerActivity extends Activity {
         } catch (Throwable t) { return "?"; }
     }
 
-    /** DASH CDN 请求头：带 UA + 具体视频页 Referer；不额外发 Origin（部分 edge 节点会因 Origin 直接 403） */
+    /**
+     * 流式 DASH 数据源：移植 Mp4Muxer 已真机验证的 3 组防盗链请求头变体。
+     * B 站 edge CDN 的 403 是间歇性的，同一 URL 换一组头往往就能通；
+     * 原 DefaultHttpDataSource 一次 403 即放弃整条线路，导致 9 条候选快速耗尽、
+     * 频繁退回"完整下载"提示。现在每次 open 先在组内重试，失败才换下一条 CDN。
+     */
+    private static final class RetryHttpDataSource extends DefaultHttpDataSource {
+        private final String bvid;
+        RetryHttpDataSource(String bvid) {
+            super(Http.UA, 8000, 20000, true, new HttpDataSource.RequestProperties());
+            this.bvid = bvid;
+        }
+        @Override public long open(DataSpec dataSpec) throws HttpDataSourceException {
+            IOException last = null;
+            String host = hostOf(dataSpec.uri.toString());
+            String videoRef = bvid.isEmpty() ? Http.REFERER
+                    : "https://www.bilibili.com/video/" + bvid + "/";
+            String[] refs = { videoRef, Http.REFERER, Http.REFERER };
+            for (int v = 0; v < 3; v++) {
+                clearAllRequestProperties();
+                setRequestProperty("Referer", refs[v]);
+                setRequestProperty("Accept", "*/*");
+                setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+                if (v != 2) setRequestProperty("Origin", "https://www.bilibili.com");
+                if (v == 1) setRequestProperty("Cache-Control", "no-cache");
+                try {
+                    return super.open(dataSpec);
+                } catch (HttpDataSource.InvalidResponseCodeException e) {
+                    last = e;
+                    Dbg.log("exo cdn HTTP " + e.responseCode + " v" + v + " " + host);
+                    if (e.responseCode == 404 || e.responseCode == 410) throw e;
+                } catch (HttpDataSourceException e) {
+                    last = e;
+                    Dbg.log("exo cdn fail v" + v + " " + host + " " + e.getClass().getSimpleName());
+                } catch (IOException e) {
+                    last = e;
+                    Dbg.log("exo cdn io v" + v + " " + host + " " + e.getClass().getSimpleName());
+                }
+                try { close(); } catch (Throwable ignored) { }
+                if (v < 2) try { Thread.sleep(120); } catch (InterruptedException ignored) { }
+            }
+            if (last instanceof HttpDataSourceException) throw (HttpDataSourceException) last;
+            throw new HttpDataSourceException("CDN 请求失败", last, dataSpec,
+                    HttpDataSourceException.TYPE_OPEN);
+        }
+    }
+
     private DataSource.Factory dashHttpFactory() {
-        Map<String, String> hdr = new HashMap<String, String>();
-        hdr.put("Referer", bvid.isEmpty() ? "https://www.bilibili.com/"
-                : "https://www.bilibili.com/video/" + bvid + "/");
-        hdr.put("Accept", "*/*");
-        hdr.put("Accept-Encoding", "identity");
-        return new DefaultHttpDataSource.Factory()
-                .setUserAgent(Http.UA)
-                .setDefaultRequestProperties(hdr)
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(8000)
-                .setReadTimeoutMs(20000);
+        return new HttpDataSource.Factory() {
+            @Override public HttpDataSource createDataSource() {
+                return new RetryHttpDataSource(bvid);
+            }
+            @Override public HttpDataSource.Factory setDefaultRequestProperties(Map<String, String> props) {
+                return this;
+            }
+        };
     }
 
     /** 流式失败兜底：下载两条流并本地合流为单个 MP4（慢但最可靠） */
@@ -1208,6 +1256,17 @@ public class PlayerActivity extends Activity {
                 Dbg.log("dash stream fail -> next cdn candidate " + (dashIdx + 1) + "/" + cands);
                 startAtMs = Math.max(0, lastPosMs);
                 preparePlayer(Math.max(0, lastPosMs), 0);
+                return;
+            }
+            // 全部 CDN 候选失败：先换新 playurl（新 gen/签名与新线路）再流式试一轮，
+            // 避免直接跳到"完整下载"；两轮流式都失败才进入合流兜底。
+            if (streamRetryRound < 1) {
+                streamRetryRound++;
+                Dbg.log("dash all cdn failed -> refresh playurl round " + streamRetryRound);
+                startAtMs = Math.max(0, lastPosMs);
+                showBufferingText("正在切换播放线路…");
+                showBuffering(true);
+                loadPlayurl();
                 return;
             }
             if (!muxFallbackTried) {
@@ -1601,6 +1660,7 @@ public class PlayerActivity extends Activity {
         requestQn = qn;
         fallbackTried = 0;
         urlAttempt = 0;
+        streamRetryRound = 0;
         showBuffering(true);
         loadPlayurl();
     }
@@ -1727,6 +1787,7 @@ public class PlayerActivity extends Activity {
         errorView.setVisibility(View.GONE);
         fallbackTried = 0;
         urlAttempt = 0;
+        streamRetryRound = 0;
         requestQn = Prefs.quality() == 0 ? 80 : Prefs.quality();
         curQn = 0;
         pages.clear();

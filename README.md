@@ -2,8 +2,8 @@
 
 > 纯 Java、零原生 so、零 AndroidX、安装包 ≈ 293 KB，专为 **1GB 内存 / ARMv7 / 联发科低端芯片** 的投影仪与电视盒子设计。
 
-- 安装包：`dist/LiteBiliTV-1.3.4.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
-- 包名：`com.litebili.tv` ｜ 版本：`1.3.4`（versionCode 22，内置 ExoPlayer 播放内核，≈2.1MB）
+- 安装包：`dist/LiteBiliTV-1.3.5.apk`（同步发布于 GitHub：https://github.com/Sunreas/LiteBiliTV）
+- 包名：`com.litebili.tv` ｜ 版本：`1.3.5`（versionCode 23，内置 ExoPlayer 播放内核，≈2.1MB）
 - 最低系统：Android 4.4（API 19），目标 API 28；横屏；支持遥控器 / 外接键盘 / 鼠标
 - 架构：不含任何 `.so`，**ARMv7 / ARM64 / x86 通吃**（ART 直接跑 dex）
 
@@ -118,7 +118,14 @@ LiteBiliTV/
 
 ## 八、更新记录
 
-### v1.3.4（当前）
+### v1.3.5（当前）
+- **根治「流式线路不稳，已切换完整下载」频繁出现**：对比真机验证过的 `Mp4Muxer.openStream` 与 ExoPlayer 流式数据源后发现，前者对同一 CDN URL 轮换 **3 组防盗链请求头**（UA + Referer + Origin + Range 等组合）重试，后者只发一组头、**一次 403 就判整条 CDN 死亡**，导致 9 条候选迅速耗尽并退回完整下载。
+  1. 新增 `RetryHttpDataSource`：把 3 组请求头变体（具体视频页 Referer / 首页 Referer / 带不带 Origin / Cache-Control）移植到 ExoPlayer 流式层，403/5xx 在组内自动重试，失败才换下一条 CDN；每次状态码与线路写入播放诊断日志；
+  2. 全部 CDN 候选失败时，先**重新请求 playurl 换新签名地址再流式试一轮**（最多 1 轮），两轮都失败才进入完整下载兜底；
+  3. 完整下载兜底仅在真正无可用流式线路时触发，不再因单组请求头 403 误触发。
+- 继承 v1.3.4 全部能力：DASH 仅 H.264(avc1)、黑屏看门狗自动降级、边下边播、进度条正常。
+
+### v1.3.4
 - **彻底修复 1080P「有声音黑屏」**：真机诊断显示 `exo ready dur=183633 real=0x0 qn=80`——1080P DASH 轨实际是 HEVC/AV1，ExoPlayer 在无硬解支持时静默丢弃视频轨，只留 AAC 音频在播。
   1. `Api.dashPlayurl` 改为**只选 H.264(avc1) 视频轨**，不再对 HEVC/AV1 做任何兜底：若所选清晰度没有 avc1 轨，自动回退到可硬解的最高档位（如 720P H.264），保证有画面；
   2. ExoPlayer 显式设置 `preferredVideoMimeType = video/avc`；
