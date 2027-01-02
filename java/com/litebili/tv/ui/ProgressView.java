@@ -27,7 +27,8 @@ public class ProgressView extends View {
         float r = total > 0 ? pos / (float) total : 0f;
         if (r < 0) r = 0;
         if (r > 1) r = 1;
-        if (Math.abs(r - ratio) > 0.0005f) {
+        // 0.0005 阈值会让长视频累计好几秒才重绘一次，导致看起来「进度条不走」；改为 0.00002（由 500ms tick 限频）
+        if (Math.abs(r - ratio) > 0.00002f) {
             ratio = r;
             invalidate();
         }

@@ -246,6 +246,8 @@ public class PlayerActivity extends Activity {
         updatePlayBtn();
         btnSpeed.setText("倍速 " + speedLabel(speed));
         showCtrl(true, true);
+        // 关键修复：此前 tick 从未被 post 启动，进度条/时间只在 seek 或暂停时刷新一次
+        H.postDelayed(tick, 500);
         root.post(new Runnable() {
             @Override public void run() {
                 if (!dead && ctrlVisible && !panelOpen && !hasCtrlFocus()) showCtrl(true, true);
@@ -469,7 +471,6 @@ public class PlayerActivity extends Activity {
         });
         b.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean has) {
-                v.animate().scaleX(has ? 1.06f : 1f).scaleY(has ? 1.06f : 1f).setDuration(100).start();
                 if (has) {
                     lastCtrlBtn = v;
                     H.removeCallbacks(hideTask);
@@ -483,8 +484,83 @@ public class PlayerActivity extends Activity {
     // 按键分发
     // ======================================================================
 
+    // ---------------- 按住右方向键 2 倍速快进 ----------------
+    private boolean holdFF = false;
+    private boolean rightDownPending = false;
+    private float savedFFSpeed = 1f;
+    private final Runnable ffStartTask = new Runnable() {
+        @Override public void run() { startHoldFF(); }
+    };
+
+    /** 判断当前是否处于纯播放画面（不在面板/错误页/底部按钮焦点移动中），允许长按右键快进 */
+    private boolean canHoldFF() {
+        return !dead && !errorShowing && !panelOpen && !(ctrlVisible && hasCtrlFocus());
+    }
+
+    private void startHoldFF() {
+        rightDownPending = false;
+        if (holdFF || dead || !canHoldFF()) return;
+        if (!prepared || (exo == null && mp == null)) { Ui.toast(this, "视频准备中，请稍候"); return; }
+        if (exo == null && Build.VERSION.SDK_INT < 23) { Ui.toast(this, "当前系统不支持倍速快进"); return; }
+        savedFFSpeed = speed;
+        holdFF = true;
+        if (!isPlaying()) {
+            if (exo != null) exo.setPlayWhenReady(true);
+            else try { mp.start(); } catch (Throwable ignored) { }
+        }
+        try {
+            if (exo != null) exo.setPlaybackParameters(new PlaybackParameters(2f));
+            else if (mp != null && Build.VERSION.SDK_INT >= 23) SpeedHelper.apply(mp, 2f);
+        } catch (Throwable ignored) { }
+        updatePlayBtn();
+        danmaku.setPlayState(currentPos(), true);
+        if (ctrlVisible) showCtrl(false, false);
+        showOsd("2倍速快进中（松开恢复 " + speedLabel(savedFFSpeed) + "）");
+        Dbg.log("hold FF 2x start saved=" + savedFFSpeed + " at=" + currentPos());
+    }
+
+    private void stopHoldFF() {
+        if (!holdFF) return;
+        holdFF = false;
+        float restore = savedFFSpeed;
+        try {
+            if (exo != null && prepared) exo.setPlaybackParameters(new PlaybackParameters(restore));
+            else if (mp != null && prepared && Build.VERSION.SDK_INT >= 23) SpeedHelper.apply(mp, restore);
+        } catch (Throwable ignored) { }
+        updatePlayBtn();
+        danmaku.setPlayState(currentPos(), isPlaying());
+        updateProgress(currentPos(), totalMs());
+        showOsd("恢复 " + speedLabel(restore) + " · " + Utils.fmtTime(currentPos()));
+        resetHideTimer();
+        Dbg.log("hold FF stop -> speed " + restore + " at=" + currentPos());
+    }
+
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
+        // 右方向键：按住 420ms 进入 2 倍速快进（吞掉长按自动重复），松开恢复；轻点仍为快进 10 秒
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                if (!canHoldFF()) { rightDownPending = false; return super.dispatchKeyEvent(e); }
+                if (holdFF) return true;
+                if (e.getRepeatCount() == 0) {
+                    rightDownPending = true;
+                    H.removeCallbacks(ffStartTask);
+                    H.postDelayed(ffStartTask, 420);
+                }
+                return true;
+            } else if (e.getAction() == KeyEvent.ACTION_UP) {
+                H.removeCallbacks(ffStartTask);
+                if (holdFF) {
+                    stopHoldFF();
+                    rightDownPending = false;
+                    return true;
+                }
+                if (rightDownPending) {
+                    rightDownPending = false;
+                    if (canHoldFF()) { seekBy(SEEK_STEP); return true; }
+                }
+            }
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
             // 媒体控制键全局生效
             switch (code) {
@@ -989,9 +1065,11 @@ public class PlayerActivity extends Activity {
         private final List<String> candidates;
         private final String tag;
         private final int[] pref;
+        private long curPos = 0;
+        private DataSpec lastSpec = null;
 
         CdnFailoverDataSource(List<String> candidates, String tag, int[] pref) {
-            super(Http.CDN_UA, 6000, 15000, true, new HttpDataSource.RequestProperties());
+            super(Http.CDN_UA, 5000, 8000, true, new HttpDataSource.RequestProperties());
             this.candidates = candidates;
             this.tag = tag;
             this.pref = pref;
@@ -1024,6 +1102,8 @@ public class PlayerActivity extends Activity {
                             DataSpec spec = dataSpec.buildUpon().setUri(Uri.parse(url)).build();
                             long opened = super.open(spec);
                             pref[0] = idx;
+                            curPos = dataSpec.position;
+                            lastSpec = spec;
                             if (step == 0 && v == 0 && pass == 0) {
                                 Dbg.log("exo " + tag + " open ok " + host);
                             } else {
@@ -1060,6 +1140,63 @@ public class PlayerActivity extends Activity {
             if (last instanceof HttpDataSourceException) throw (HttpDataSourceException) last;
             throw new HttpDataSourceException("CDN 请求全部失败", last, dataSpec,
                     HttpDataSourceException.TYPE_OPEN);
+        }
+
+        /** 读取中途遇到断流/超时/连接重置时，直接在组内换其他 CDN 备用地址并从当前字节偏移无缝续传，不触发播放器重建 */
+        @Override public int read(byte[] buffer, int offset, int length) throws HttpDataSourceException {
+            try {
+                int n = super.read(buffer, offset, length);
+                if (n > 0) curPos += n;
+                return n;
+            } catch (IOException e) {
+                int total = candidates.size();
+                if (total == 0 || lastSpec == null) {
+                    if (e instanceof HttpDataSourceException) throw (HttpDataSourceException) e;
+                    throw new HttpDataSourceException(e, lastSpec, HttpDataSourceException.TYPE_READ);
+                }
+                Dbg.log("exo " + tag + " read fail at=" + curPos + " (" + e.getClass().getSimpleName() + ") -> mid-stream failover");
+                int start = (pref[0] + 1) % total;
+                for (int step = 0; step < total; step++) {
+                    int idx = (start + step) % total;
+                    if (idx == pref[0] && total > 1) continue; // 优先换别的候选线路
+                    String url = candidates.get(idx);
+                    String host = hostOf(url);
+                    try { close(); } catch (Throwable ignored) { }
+                    clearAllRequestProperties();
+                    setRequestProperty("Referer", Http.REFERER);
+                    setRequestProperty("Accept", "*/*");
+                    try {
+                        DataSpec spec = lastSpec.buildUpon().setUri(Uri.parse(url)).setPosition(curPos).build();
+                        super.open(spec);
+                        pref[0] = idx;
+                        int n = super.read(buffer, offset, length);
+                        if (n > 0) curPos += n;
+                        lastSpec = spec;
+                        Dbg.log("exo " + tag + " read failover ok cand=" + idx + " " + host + " at=" + curPos);
+                        return n;
+                    } catch (Throwable t2) {
+                        Dbg.log("exo " + tag + " read failover fail " + host);
+                        try { close(); } catch (Throwable ignored) { }
+                    }
+                }
+                // 最后兜底再试一次首选原线路（可能是短暂抖动）
+                try {
+                    String url = candidates.get(pref[0]);
+                    clearAllRequestProperties();
+                    setRequestProperty("Referer", Http.REFERER);
+                    setRequestProperty("Accept", "*/*");
+                    DataSpec spec = lastSpec.buildUpon().setUri(Uri.parse(url)).setPosition(curPos).build();
+                    super.open(spec);
+                    lastSpec = spec;
+                    int n = super.read(buffer, offset, length);
+                    if (n > 0) curPos += n;
+                    return n;
+                } catch (Throwable t3) {
+                    try { close(); } catch (Throwable ignored) { }
+                }
+                throw e instanceof HttpDataSourceException ? (HttpDataSourceException) e
+                        : new HttpDataSourceException(e, lastSpec, HttpDataSourceException.TYPE_READ);
+            }
         }
     }
 
@@ -1151,10 +1288,10 @@ public class PlayerActivity extends Activity {
         });
     }
 
-    /** 低延迟缓冲：首段数据到齐即起播（默认 2.5s→0.6s），池上限 30s 兼顾 1GB 内存 */
+    /** 缓冲策略：稳定缓冲 15s~30s，起播门槛 1.2s、重缓冲门槛提高到 3.0s，避免 1080P60 一断流就立刻开播再丢帧追时钟的顿挫循环 */
     private DefaultLoadControl loadControl() {
         return new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15000, 30000, 600, 1200)
+                .setBufferDurationsMs(15000, 30000, 1200, 3000)
                 .setTargetBufferBytes(C.LENGTH_UNSET)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
@@ -1216,6 +1353,9 @@ public class PlayerActivity extends Activity {
                         onMpCompletion();
                     } else if (state == Player.STATE_BUFFERING) {
                         showBuffering(true);
+                        Dbg.log("exo rebuffer at pos=" + exo.getCurrentPosition()
+                                + " remainMs=" + (exo.getBufferedPosition() - exo.getCurrentPosition())
+                                + " qn=" + curQn + " tag=" + exoTag);
                     }
                 }
 
@@ -1425,6 +1565,9 @@ public class PlayerActivity extends Activity {
     }
 
     private void releasePlayer() {
+        H.removeCallbacks(ffStartTask);
+        holdFF = false;
+        rightDownPending = false;
         H.removeCallbacks(prepTimeout);
         H.removeCallbacks(videoCheck);
         realW = 0;
