@@ -1,6 +1,6 @@
 {
-  "versionCode": 30,
-  "versionName": "1.4.2",
-  "notes": "修复单击右键与长按 2 倍速冲突（0.55s 清晰分界）；新增丢帧/重缓冲自动守护与异步解码提升 60 帧流畅度；动态页切 UP 后焦点留在 UP 列不再跳右侧",
-  "apk": "apk/LiteBiliTV-1.4.2.apk"
+  "versionCode": 31,
+  "versionName": "1.4.3",
+  "notes": "修复封面图必须移动焦点才加载的问题（数据落地即按窗口预加载）；动态 UP 列表按最近更新时间排序并新增未读小绿点，看过消除、发新视频自动重现",
+  "apk": "apk/LiteBiliTV-1.4.3.apk"
 }

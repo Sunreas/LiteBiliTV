@@ -145,10 +145,14 @@ public class GridView extends ScrollView {
         }
         col.addView(footer);
         filling = false;
-        if (!clear && focusedIdx >= 0) {
-            // 新数据追加后：补载新进入预取窗口的封面，并让焦点行继续保持在视口中央
-            windowAround(focusedIdx);
-            centerOnCard(cards.get(focusedIdx));
+        // 封面加载不依赖焦点事件：数据加入后立即主动加载窗口内封面。
+        // 修复未自动聚焦卡片（如动态页切 UP）或首卡尚未完成布局拿到焦点时封面空白、必须挪焦点才加载的问题。
+        int anchor = (focusedIdx >= 0 && focusedIdx < cards.size()) ? focusedIdx : 0;
+        if (!cards.isEmpty()) {
+            windowAround(anchor);
+            if (!clear && focusedIdx >= 0 && focusedIdx < cards.size()) {
+                centerOnCard(cards.get(focusedIdx));
+            }
         }
     }
 
@@ -215,10 +219,10 @@ public class GridView extends ScrollView {
 
     /** 页面重新显示时恢复预取窗口并重新居中 */
     public void restoreWindow() {
-        if (focusedIdx >= 0 && focusedIdx < cards.size()) {
-            windowAround(focusedIdx);
-            centerOnCard(cards.get(focusedIdx));
-        }
+        if (cards.isEmpty()) return;
+        int idx = (focusedIdx >= 0 && focusedIdx < cards.size()) ? focusedIdx : 0;
+        windowAround(idx);
+        if (focusedIdx >= 0 && focusedIdx < cards.size()) centerOnCard(cards.get(focusedIdx));
     }
 
     public void releaseAll() {

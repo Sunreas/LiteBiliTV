@@ -966,10 +966,16 @@ public class Api {
                 if (author != null) {
                     v.author = author.optString("name", "");
                     v.mid = author.optLong("mid", 0);
-                    v.pubTimeText = author.optString("pub_time_text", "");
-                    long pt = author.optLong("pub_time", 0);
-                    if (pt > 0) v.pubdate = pt;
-                    if (v.pubTimeText.isEmpty()) v.pubTimeText = Utils.relTime(pt);
+                    // module_author.pub_time 通常是「几小时前」文案，秒级时间戳在 pub_ts 字段
+                    long pt = author.optLong("pub_ts", 0);
+                    if (pt <= 0) pt = author.optLong("pub_time", 0);
+                    if (pt <= 0) pt = arc.optLong("pubdate", 0);
+                    if (pt > 0) {
+                        v.pubdate = pt;
+                        v.pubTimeText = Utils.relTime(pt);
+                    } else {
+                        v.pubTimeText = author.optString("pub_time", "");
+                    }
                 }
                 JSONObject st = arc.optJSONObject("stat");
                 if (st != null) {

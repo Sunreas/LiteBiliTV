@@ -116,7 +116,7 @@ public class Img {
                                 @Override public void run() {
                                     for (int i = 0; i < targets.size(); i++) {
                                         ImageView v = targets.get(i);
-                                        if (v != null && key.equals(v.getTag()) && v.getWindowToken() != null) {
+                                        if (v != null && key.equals(v.getTag()) && v.getParent() != null) {
                                             v.setImageBitmap(fb);
                                         }
                                     }

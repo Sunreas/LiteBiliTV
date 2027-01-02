@@ -14,6 +14,7 @@ import com.litebili.tv.MainActivity;
 import com.litebili.tv.core.Api;
 import com.litebili.tv.core.Core;
 import com.litebili.tv.core.Img;
+import com.litebili.tv.core.Prefs;
 import com.litebili.tv.core.Ui;
 import com.litebili.tv.ui.FocusCard;
 import com.litebili.tv.ui.GridView;
@@ -35,6 +36,8 @@ public class DynamicScreen extends GridScreen {
     private LinearLayout upList;
     private final ArrayList<View> upViews = new ArrayList<View>();
     private final ArrayList<Long> upMids = new ArrayList<Long>();
+    private final ArrayList<Long> upLatestTs = new ArrayList<Long>();
+    private final ArrayList<View> upDots = new ArrayList<View>();
     private int selectedUpIdx = 0;
     private boolean upsLoaded = false;
     private boolean loadingUps = false;
@@ -76,7 +79,7 @@ public class DynamicScreen extends GridScreen {
         root.addView(body, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        addUpItem(-1, "☰  所有", "");
+        addUpItem(-1, "☰  所有", "", 0);
         upViews.get(0).setSelected(true);
 
         prompt = buildPrompt();
@@ -103,7 +106,7 @@ public class DynamicScreen extends GridScreen {
         return sd;
     }
 
-    private View addUpItem(final long mid, String name, String face) {
+    private View addUpItem(final long mid, String name, String face, long latestTs) {
         LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -129,10 +132,20 @@ public class DynamicScreen extends GridScreen {
             tlp.leftMargin = Ui.u(10);
             label.setLayoutParams(tlp);
         } else {
-            label.setLayoutParams(new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            label.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         }
         row.addView(label);
+
+        // 右侧未读小绿点
+        View dot = new View(act);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        g.setColor(0xFF22C55E);
+        dot.setBackground(g);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(Ui.u(14), Ui.u(14));
+        dlp.leftMargin = Ui.u(6);
+        dlp.rightMargin = Ui.u(4);
+        row.addView(dot, dlp);
         row.setTag(label);
 
         final int idx = upViews.size();
@@ -145,15 +158,16 @@ public class DynamicScreen extends GridScreen {
         row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override public void onFocusChange(View v, boolean has) {
                 updateUpColors();
-                // 焦点移到某个 UP 主上即自动切换右侧视频（200ms 防抖，快速上下连滑不会连发请求）；
-                // 焦点离开 UP 列（如移到右侧卡片或左侧频道）时取消未触发的切换。
                 if (has) scheduleUpFocusSwitch(idx);
                 else cancelPendingUpSwitch();
             }
         });
         upViews.add(row);
         upMids.add(mid);
+        upLatestTs.add(latestTs);
+        upDots.add(dot);
         upList.addView(row);
+        refreshDot(idx);
         updateUpColors();
         return row;
     }
@@ -203,9 +217,43 @@ public class DynamicScreen extends GridScreen {
         cancelPendingUpSwitch();
     }
 
+    // ---------------- 小绿点已读持久化 ----------------
+
+    private long savedReadTs(long mid) {
+        try { return Long.parseLong(Prefs.getString("up_read_" + mid, "0")); }
+        catch (Throwable t) { return 0; }
+    }
+
+    private void markUpRead(long mid, long latestTs) {
+        if (mid <= 0) return;
+        long ts = latestTs > 0 ? latestTs : (System.currentTimeMillis() / 1000);
+        Prefs.putString("up_read_" + mid, String.valueOf(ts));
+    }
+
+    private void refreshDot(int i) {
+        if (i < 0 || i >= upDots.size()) return;
+        long mid = upMids.get(i);
+        long latestTs = upLatestTs.get(i);
+        View dot = upDots.get(i);
+        if (mid <= 0) { dot.setVisibility(View.GONE); return; }
+        long readTs = savedReadTs(mid);
+        boolean unread = latestTs > 0 ? (latestTs > readTs) : (readTs <= 0);
+        dot.setVisibility(unread ? View.VISIBLE : View.GONE);
+    }
+
     private void selectUp(int idx) {
         cancelPendingUpSwitch();
-        if (idx < 0 || idx >= upViews.size() || idx == selectedUpIdx) return;
+        if (idx < 0 || idx >= upViews.size()) return;
+        // 点开/切到该 UP 查看其视频即视为已读：立即去掉小绿点并持久化
+        if (idx > 0 && idx < upMids.size()) {
+            long um = upMids.get(idx);
+            long ts = upLatestTs.get(idx);
+            if (um > 0) {
+                markUpRead(um, ts);
+                upDots.get(idx).setVisibility(View.GONE);
+            }
+        }
+        if (idx == selectedUpIdx) return;
         selectedUpIdx = idx;
         for (int i = 0; i < upViews.size(); i++) upViews.get(i).setSelected(i == selectedUpIdx);
         updateUpColors();
@@ -213,18 +261,76 @@ public class DynamicScreen extends GridScreen {
         reload();
     }
 
+    // ---------------- UP 列表：按最近更新视频时间从新到旧排序 ----------------
+
+    private static final class UpsPack {
+        final List<Api.User> users;
+        final java.util.HashMap<Long, Long> newest;
+        UpsPack(List<Api.User> u, java.util.HashMap<Long, Long> n) { users = u; newest = n; }
+    }
+
     private void loadUps() {
         if (upsLoaded || loadingUps) return;
         loadingUps = true;
         final long mid = Api.myMid();
-        Core.async(() -> Api.followings(mid, 1, 30), new Core.Done<List<Api.User>>() {
-            @Override public void ok(List<Api.User> list) {
+        Core.async(new Core.Task<UpsPack>() {
+            @Override public UpsPack run() throws Exception {
+                List<Api.User> users = Api.followings(mid, 1, 50);
+                final java.util.HashMap<Long, Long> newest = new java.util.HashMap<Long, Long>();
+                // 拉最近 3 页「全部」视频动态，统计每个 UP 最新一条投稿的时间戳（秒）
+                String off = "";
+                for (int p = 0; p < 3; p++) {
+                    Api.DynamicPage dp;
+                    try { dp = Api.dynamic(off); } catch (Throwable t) { break; }
+                    if (dp == null || dp.list == null) break;
+                    for (com.litebili.tv.core.Video v : dp.list) {
+                        if (v.mid <= 0) continue;
+                        long ts = v.pubdate;
+                        Long prev = newest.get(v.mid);
+                        if (prev == null || ts > prev) newest.put(v.mid, ts);
+                    }
+                    if (!dp.hasMore || dp.offset == null || dp.offset.isEmpty() || dp.offset.equals(off)) break;
+                    off = dp.offset;
+                }
+                final List<Api.User> copy = new ArrayList<Api.User>(users);
+                java.util.Collections.sort(copy, new java.util.Comparator<Api.User>() {
+                    @Override public int compare(Api.User a, Api.User b) {
+                        Long ta = newest.get(a.mid), tb = newest.get(b.mid);
+                        long va = ta == null ? 0L : ta, vb = tb == null ? 0L : tb;
+                        return Long.compare(vb, va); // 最新发布在前，时间相同保持原关注顺序（稳定排序）
+                    }
+                });
+                return new UpsPack(copy, newest);
+            }
+        }, new Core.Done<UpsPack>() {
+            @Override public void ok(UpsPack pack) {
                 loadingUps = false;
                 upsLoaded = true;
-                if (list == null || list.isEmpty()) return;
-                for (Api.User u : list) {
-                    if (u.mid <= 0) continue;
-                    addUpItem(u.mid, u.name, u.face);
+                // 若焦点已在 UP 列，记住焦点所在 UP 以便重排后恢复焦点
+                View curFocus = act.getCurrentFocus();
+                boolean focusInUps = false;
+                View walk = curFocus;
+                while (walk != null) { if (walk == upList) { focusInUps = true; break; } walk = (walk.getParent() instanceof View) ? (View) walk.getParent() : null; }
+                long focusedMid = -1;
+                if (focusInUps) {
+                    for (int i = 0; i < upViews.size(); i++) if (upViews.get(i) == curFocus) { focusedMid = upMids.get(i); break; }
+                }
+
+                upList.removeAllViews();
+                upViews.clear(); upMids.clear(); upLatestTs.clear(); upDots.clear();
+                selectedUpIdx = 0;
+                addUpItem(-1, "☰  所有", "", 0);
+                upViews.get(0).setSelected(true);
+                if (pack.users != null) {
+                    for (Api.User u : pack.users) {
+                        if (u.mid <= 0) continue;
+                        Long t = pack.newest.get(u.mid);
+                        addUpItem(u.mid, u.name, u.face, t == null ? 0L : t);
+                    }
+                }
+                if (focusInUps && act.isTop(DynamicScreen.this)) {
+                    int ni = focusedMid > 0 ? upMids.indexOf(focusedMid) : 0;
+                    if (ni >= 0 && ni < upViews.size()) upViews.get(ni).requestFocus();
                 }
             }
         }, e -> loadingUps = false);
