@@ -16,8 +16,8 @@ OUT="$ROOT/build"
 DIST="$ROOT/dist"
 KS="$ROOT/litebili.keystore"
 KS_PASS="litebili123"
-VERSION_NAME="1.4.3"
-VERSION_CODE="31"
+VERSION_NAME="1.4.4"
+VERSION_CODE="32"
 
 echo "==> 清理构建目录"
 python - "$OUT" <<'PY'
@@ -80,10 +80,11 @@ with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
 print("classes.jar ok")
 PY
 
-echo "==> 5/7 生成 DEX (d8)"
+echo "==> 5/7 代码裁剪与生成 DEX (R8 无混淆裁剪)"
 rm -f "$OUT/dex/"classes*.dex
-"$JDK/java.exe" -Xmx2048M -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release \
+"$JDK/java.exe" -Xmx2048M -cp "$BT/lib/d8.jar" com.android.tools.r8.R8 --release --no-minification \
   --lib "$ANDROID_JAR" --min-api 19 --output "$OUT/dex" \
+  --pg-conf "$ROOT/proguard-rules.pro" --main-dex-rules "$ROOT/main-dex-rules.pro" \
   "$OUT/classes.jar" "$ROOT/libs/zxing-core-3.3.3.jar" \
   "$ROOT/libs/exoplayer-core-classes.jar" "$ROOT/libs/exoplayer-common-classes.jar" \
   "$ROOT/libs/exoplayer-datasource-classes.jar" "$ROOT/libs/exoplayer-decoder-classes.jar" \
@@ -97,17 +98,17 @@ import os, sys, zipfile, shutil
 out = sys.argv[1]
 src = os.path.join(out, "unsigned.apk")
 dst = os.path.join(out, "withdex.apk")
-with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
     for item in zin.infolist():
         data = zin.read(item.filename)
         zi = zipfile.ZipInfo(item.filename)
         zi.compress_type = zipfile.ZIP_DEFLATED
         zi.external_attr = item.external_attr
-        zout.writestr(zi, data)
+        zout.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
     dex_dir = os.path.join(out, "dex")
     for f in sorted(os.listdir(dex_dir)):
         if f.startswith("classes") and f.endswith(".dex"):
-            zout.write(os.path.join(dex_dir, f), f, compress_type=zipfile.ZIP_DEFLATED)
+            zout.write(os.path.join(dex_dir, f), f, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
 print("merged")
 PY
 "$BT/zipalign.exe" -f -p 4 "$OUT/withdex.apk" "$OUT/aligned.apk"

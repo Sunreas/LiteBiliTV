@@ -162,6 +162,16 @@ public class DynamicScreen extends GridScreen {
                 else cancelPendingUpSwitch();
             }
         });
+        row.setOnKeyListener(new View.OnKeyListener() {
+            @Override public boolean onKey(View v, int keyCode, android.view.KeyEvent event) {
+                if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    // 从 UP 列按右键：固定跳到第一行第 1 个视频卡片，不按 UP 行的纵向位置乱跑
+                    if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) focusFirstVideo();
+                    return true; // 吞掉 DOWN/UP，屏蔽系统默认几何焦点跳转
+                }
+                return false;
+            }
+        });
         upViews.add(row);
         upMids.add(mid);
         upLatestTs.add(latestTs);
@@ -170,6 +180,15 @@ public class DynamicScreen extends GridScreen {
         refreshDot(idx);
         updateUpColors();
         return row;
+    }
+
+    /** 从 UP 列按右键固定跳到第 1 行第 1 个视频卡片 */
+    private void focusFirstVideo() {
+        if (grid == null || grid.cards == null || grid.cards.isEmpty()) {
+            Ui.toast(act, "视频加载中，请稍候");
+            return;
+        }
+        grid.focusCard(0);
     }
 
     private void updateUpColors() {

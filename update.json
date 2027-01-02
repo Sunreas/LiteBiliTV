@@ -1,6 +1,6 @@
 {
-  "versionCode": 31,
-  "versionName": "1.4.3",
-  "notes": "修复封面图必须移动焦点才加载的问题（数据落地即按窗口预加载）；动态 UP 列表按最近更新时间排序并新增未读小绿点，看过消除、发新视频自动重现",
-  "apk": "apk/LiteBiliTV-1.4.3.apk"
+  "versionCode": 32,
+  "versionName": "1.4.4",
+  "notes": "R8 无混淆死代码裁剪让 APK 从 2.08MB 缩至约 0.68MB（缩小 67%）；修复左侧选热门按 OK 后焦点乱跳；动态 UP 按右键固定跳到第 1 行第 1 个视频卡片",
+  "apk": "apk/LiteBiliTV-1.4.4.apk"
 }

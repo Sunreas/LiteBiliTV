@@ -1,0 +1,2 @@
+-keep public class com.litebili.tv.App { *; }
+-keep class android.support.multidex.** { *; }

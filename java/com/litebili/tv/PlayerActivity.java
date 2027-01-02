@@ -1746,8 +1746,10 @@ public class PlayerActivity extends Activity {
     }
 
     private void updateProgress(long pos, long total) {
-        timeCur.setText(Utils.fmtTime(pos));
-        timeDur.setText(Utils.fmtTime(total));
+        String cur = Utils.fmtTime(pos);
+        String dur = Utils.fmtTime(total);
+        if (!cur.contentEquals(timeCur.getText())) timeCur.setText(cur);
+        if (!dur.contentEquals(timeDur.getText())) timeDur.setText(dur);
         progress.setProgress(pos, total);
     }
 

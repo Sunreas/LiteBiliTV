@@ -66,7 +66,7 @@ public class MainActivity extends Activity {
             t.setLayoutParams(lp);
             Ui.focusable(t);
             t.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { switchTab(idx); }
+                @Override public void onClick(View v) { switchTabFromSidebar(idx); }
             });
             t.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override public void onFocusChange(View v, boolean hasFocus) { updateTabColors(); }
@@ -143,9 +143,37 @@ public class MainActivity extends Activity {
         }
     }
 
-    public void switchTab(int idx) {
+    public void switchTab(int idx) { switchTabInternal(idx, true); }
+
+    /** 用户按 OK 选择左侧频道：只切换右侧内容，选择框稳稳留在当前频道标签上，不跳到相邻标签 */
+    private void switchTabFromSidebar(final int idx) {
         if (!tabsReady || idx < 0 || idx >= TAB_NAMES.length) return;
-        if (idx == curTab && subs.isEmpty() && roots[idx] != null && roots[idx].getView().getParent() == content) return;
+        switchTabInternal(idx, false);
+        if (tabViews[idx] != null) {
+            tabViews[idx].requestFocus();
+            final int fidx = idx;
+            tabViews[idx].post(new Runnable() {
+                @Override public void run() {
+                    if (!isFinishing() && curTab == fidx && tabViews[fidx] != null) tabViews[fidx].requestFocus();
+                }
+            });
+        }
+    }
+
+    /** 当前焦点是否停留在左侧频道栏（供网格页面判断不要自动抢走焦点） */
+    public boolean isLeftTabFocused() {
+        View f = getCurrentFocus();
+        if (f == null) return false;
+        for (int i = 0; i < tabViews.length; i++) if (tabViews[i] == f) return true;
+        return false;
+    }
+
+    private void switchTabInternal(int idx, boolean moveFocusToContent) {
+        if (!tabsReady || idx < 0 || idx >= TAB_NAMES.length) return;
+        if (idx == curTab && subs.isEmpty() && roots[idx] != null && roots[idx].getView().getParent() == content) {
+            if (!moveFocusToContent && tabViews[idx] != null) tabViews[idx].requestFocus();
+            return;
+        }
         View f = getCurrentFocus();
         if (subs.isEmpty() && roots[curTab] != null && roots[curTab].getView().getParent() == content) {
             lastRootFocus[curTab] = f;
@@ -167,12 +195,16 @@ public class MainActivity extends Activity {
         roots[idx].onShow();
         updateTabColors();
         hintBar.setText(roots[idx].hint());
-        View want = lastRootFocus[idx];
-        if (want != null && want.getParent() != null) {
-            want.requestFocus();
-        } else {
-            View df = roots[idx].defaultFocus();
-            if (df != null) df.requestFocus();
+        if (moveFocusToContent) {
+            View want = lastRootFocus[idx];
+            if (want != null && want.getParent() != null) {
+                want.requestFocus();
+            } else {
+                View df = roots[idx].defaultFocus();
+                if (df != null) df.requestFocus();
+            }
+        } else if (tabViews[idx] != null) {
+            tabViews[idx].requestFocus();
         }
     }
 

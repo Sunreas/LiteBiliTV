@@ -176,7 +176,8 @@ public abstract class GridScreen extends BaseScreen {
 
     /** 子类可覆盖为 false：禁止加载完成/失败时把焦点自动移到右侧卡片或状态条 */
     protected boolean canAutoFocus() {
-        return true;
+        // 焦点在左侧频道栏时，后台加载完成也不抢焦点
+        return !act.isLeftTabFocused();
     }
 
     protected String emptyText() {

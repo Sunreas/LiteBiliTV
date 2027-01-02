@@ -15,14 +15,14 @@
 
 ---
 
-> 市面上主流哔哩哔哩 TV 客户端越来越吃内存，老投影仪、电视盒子开一会儿就卡死。轻哔TV 从底层为 1GB 内存设备设计：**纯 Java 原生 View 界面、零 `.so` 原生库、APK 仅约 2 MB**，内置轻量 ExoPlayer 硬解内核，兼顾体积、功耗与高清播放体验。
+> 市面上主流哔哩哔哩 TV 客户端越来越吃内存，老投影仪、电视盒子开一会儿就卡死。轻哔TV 从底层为 1GB 内存设备设计：**纯 Java 原生 View 界面、零 `.so` 原生库、APK 仅约 0.68 MB（R8 无混淆死代码裁剪）**，内置轻量 ExoPlayer 硬解内核，兼顾体积、功耗与高清播放体验。
 
 ## 下载与安装
 
 | 版本 | 下载方式 | 说明 |
 |---|---|---|
 | **最新版（推荐）** | [前往 Releases 下载最新 APK](https://github.com/Sunreas/LiteBiliTV/releases/latest) | 每个 Release 下方 `Assets` 中的 `.apk` 附件 |
-| **当前版本** | [LiteBiliTV-1.4.3.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.3/LiteBiliTV-1.4.3.apk) | v1.4.3（versionCode 31，约 2.0 MB） |
+| **当前版本** | [LiteBiliTV-1.4.4.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.4/LiteBiliTV-1.4.4.apk) | v1.4.4（versionCode 32，约 0.68 MB） |
 | **历史版本** | [仓库 `apk/` 目录](https://github.com/Sunreas/LiteBiliTV/tree/main/apk) 或 [Releases 归档](https://github.com/Sunreas/LiteBiliTV/releases) | 所有历史安装包均保留，可随时回退 |
 
 **安装步骤（U 盘最简单）：**
@@ -30,7 +30,7 @@
 2. 也可以用 ADB 安装：
    ```bash
    adb connect 设备IP:5555
-   adb install -r LiteBiliTV-1.4.3.apk
+   adb install -r LiteBiliTV-1.4.4.apk
    ```
 3. 所有版本**签名一致，直接覆盖安装即可**，登录状态、观看记录与设置都会保留。
 4. 以后升级无需再插 U 盘：在 **「我的 → 检查更新」** 即可自动检测、下载并安装新版本。
@@ -53,7 +53,7 @@
 
 | 方向 | 设计 |
 |---|---|
-| 轻体积 / 全兼容 | 纯 Java 编写，不含任何 `.so`、无 AndroidX、不用 Gradle；ARMv7 / ARM64 通吃，`minSdk 19`（Android 4.4 起），APK 约 2 MB |
+| 轻体积 / 全兼容 | 纯 Java 编写，不含任何 `.so`、无 AndroidX、不用 Gradle；ARMv7 / ARM64 通吃，`minSdk 19`（Android 4.4 起），APK 仅约 0.68 MB |
 | 界面跟手 | 原生 `View` 自绘与轻量容器（无 RecyclerView 嵌套开销）；**全局取消焦点缩放动画**，焦点描边与底色瞬时切换，按键不拖影 |
 | 省内存 | 封面统一请求 CDN 缩略小图 + `RGB_565` 半内存解码（内存减半）；4~8MB 自适应内存缓存 + 磁盘缓存（上限 320 张），系统内存紧张时自动清理；磁盘缓存直接从文件流采样解码 |
 | 少抢 CPU | 图片固定 **2 线程 + 优先级队列**（焦点行插队最先加载），同图多卡片共享一次下载并同时回填；列表焦点行居中、接近尾部自动预取下一页与封面 |
@@ -99,7 +99,9 @@
 ### 目录结构
 ```text
 ├─ AndroidManifest.xml          # minSdk 19 / targetSdk 28，包名 com.litebili.tv
-├─ build.sh                     # 一键脚本：aapt2 → javac → d8 → 多 dex 合并 → zipalign → apksigner
+├─ build.sh                     # 一键脚本：aapt2 → javac → R8 无混淆裁剪 → zipalign → apksigner
+├─ proguard-rules.pro          # R8 裁剪保留规则（保留应用类、多 dex、Parcelable，不混淆类名）
+├─ main-dex-rules.pro          # 多 dex 主 dex 入口规则
 ├─ res/                         # 图标、Leanback 横幅、strings、theme
 ├─ libs/                        # 预编译 jar（ExoPlayer / zxing / guava / multidex）
 ├─ update.json                  # 应用内检查更新配置（versionCode / versionName / apk 路径 / notes）
@@ -116,9 +118,9 @@
 
 ### 手动构建说明
 - 默认脚本面向 **Windows Git Bash (MSYS)** 环境，读取仓库上一级的 `../sdk/` 工具链：
-  - `../sdk/android-10/`：`aapt2.exe`、`d8.jar` / d8、`zipalign.exe`、`apksigner` 等 build-tools
+  - `../sdk/android-10/`：`aapt2.exe`、`d8.jar`（内含 `com.android.tools.r8.R8` 裁剪器）、`zipalign.exe`、`apksigner` 等 build-tools
   - `../sdk/android-11/android.jar`：编译用 Android 平台 jar
-  - `../sdk/jdk8u514-b01/`：JDK 8（`javac` 按 Java 8 语法编译，`d8` 负责字节码转换与 lambda 脱糖）
+  - `../sdk/jdk8u514-b01/`：JDK 8（`javac` 按 Java 8 语法编译，R8 负责死代码裁剪、字节码转换与 lambda 脱糖，不混淆类名避免反射失效）
   - 需要 `python` 用于清理构建产物与合并多个 dex。若你的 SDK/JDK 路径不同，修改 `build.sh` 顶部的 `SDK`、`BT`、`ANDROID_JAR`、`JDK` 变量即可。
 - 签名密钥：`litebili.keystore` 出于安全原因未提交到仓库（`.gitignore` 已忽略 `*.keystore`）。自行构建前请放置同名 keystore，或修改 `build.sh` 中的 `KS`、`KS_PASS` 参数（自行编译的版本与官方版本签名不同，覆盖安装需先卸载官方版）。
 - 构建产物输出到 `dist/LiteBiliTV-<版本>.apk`。
@@ -133,6 +135,11 @@
 ## 更新记录
 
 各版本的 APK 安装包与「**增加了什么 / 优化了什么 / 删减了什么**」分类说明均在 [GitHub Releases](https://github.com/Sunreas/LiteBiliTV/releases) 发布；应用内 **「我的 → 更新日志」** 也会实时拉取该页面内容。下方为相同版本的简要归档。
+
+### v1.4.4
+- 新增：动态页 UP 列按右键进入视频列表时，固定跳到第 1 行第 1 个视频卡片（不再按当前 UP 行的高度跳到中间行）。
+- 优化：接入 R8 无混淆死代码裁剪（配 ProGuard 保留规则），APK 体积从约 2.08 MB 压缩到约 0.68 MB（缩小约 67%），dex 由多份并为单份；播放页进度文字仅在内容变化时刷新减少界面重排开销。
+- 删减：左侧频道切换改为只换右侧内容并把焦点留在当前频道标签，移除了切换频道时自动把焦点推进右侧网格的逻辑，也移除了后台网格加载完抢走左侧焦点的问题。
 
 ### v1.4.3
 - 新增：动态 UP 列表按最近更新视频时间从新到旧排序（覆盖最近动态 + 关注列表合并），每个 UP 右侧显示未读小绿点，查看后消除并持久保存，之后发布新视频绿点自动重新点亮。
@@ -231,5 +238,5 @@
 
 ### v1.2.0
 - 新增：接入 ExoPlayer 2.18.7 纯 Java 播放内核（无 `.so`）与自动多 dex，合流 MP4 改由 ExoPlayer 硬解播放。
-- 优化：绕开部分厂商系统 MediaPlayer 拒绝播放合流 MP4 的问题（MP4 直链仍走 MediaPlayer），包体保持约 2 MB。
+- 优化：绕开部分厂商系统 MediaPlayer 拒绝播放合流 MP4 的问题（MP4 直链仍走 MediaPlayer），包体保持轻量。
 - 删减：DASH 合流文件不再走系统 MediaPlayer 解码链路。
