@@ -1,6 +1,6 @@
 {
-  "versionCode": 35,
-  "versionName": "1.5.0",
-  "notes": "「推荐」细分为「WAP 端推荐」（移动端网页 m.bilibili.com 首页推荐流 wx/hot）和「APP 端推荐」（手机 App 首页推荐流 /x/v2/feed/index）两种来源，顶部标签切换并记忆选择",
-  "apk": "apk/LiteBiliTV-1.5.0.apk"
+  "versionCode": 36,
+  "versionName": "1.5.1",
+  "notes": "「WAP 端推荐」和「APP 推荐」移到左侧一级频道栏（WAP推荐、APP推荐），与热门、排行同级，去掉推荐页顶部标签栏，各自独立保留分页与焦点",
+  "apk": "apk/LiteBiliTV-1.5.1.apk"
 }

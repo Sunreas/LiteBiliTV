@@ -23,9 +23,9 @@ import com.litebili.tv.screen.SearchScreen;
 
 import java.util.ArrayList;
 
-/** 主界面：左侧竖列 7 个频道 + 子页面返回栈，单 Activity 架构，页面切换不额外占内存。 */
+/** 主界面：左侧竖列 8 个一级频道 + 子页面返回栈，单 Activity 架构，页面切换不额外占内存。 */
 public class MainActivity extends Activity {
-    private static final String[] TAB_NAMES = {"推荐", "热门", "排行", "分区", "搜索", "动态", "我的"};
+    private static final String[] TAB_NAMES = {"WAP推荐", "APP推荐", "热门", "排行", "分区", "搜索", "动态", "我的"};
 
     private FrameLayout content;
     private LinearLayout header;
@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         side.setPadding(Ui.u(16), Ui.u(24), Ui.u(16), Ui.u(16));
         for (int i = 0; i < TAB_NAMES.length; i++) {
             final int idx = i;
-            TextView t = Ui.text(this, TAB_NAMES[i], 31, Ui.SUB);
+            TextView t = Ui.text(this, TAB_NAMES[i], TAB_NAMES[i].length() > 3 ? 26 : 31, Ui.SUB);
             t.setGravity(Gravity.CENTER);
             t.setBackground(tabBg());
             t.setPadding(Ui.u(16), 0, Ui.u(16), 0);
@@ -133,12 +133,13 @@ public class MainActivity extends Activity {
 
     private BaseScreen createRoot(int idx) {
         switch (idx) {
-            case 0: return new RecommendScreen(this);
-            case 1: return new PopularScreen(this);
-            case 2: return new RankScreen(this, false);
-            case 3: return new RankScreen(this, true);
-            case 4: return new SearchScreen(this);
-            case 5: return new DynamicScreen(this);
+            case 0: return new RecommendScreen(this, 0);
+            case 1: return new RecommendScreen(this, 1);
+            case 2: return new PopularScreen(this);
+            case 3: return new RankScreen(this, false);
+            case 4: return new RankScreen(this, true);
+            case 5: return new SearchScreen(this);
+            case 6: return new DynamicScreen(this);
             default: return new MineScreen(this);
         }
     }
