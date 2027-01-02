@@ -93,7 +93,26 @@ public class DynamicScreen extends GridScreen {
             @Override protected FocusCard makeCard(Context c, com.litebili.tv.core.Video v) {
                 return new FocusCard(c, v, getCardWidth(), Ui.u(THUMB_H), true);
             }
+            @Override public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_DOWN
+                        && e.getKeyCode() == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
+                    View f = findFocus();
+                    int idx = f instanceof FocusCard ? cards.indexOf(f) : -1;
+                    // 在右侧网格第 1 列按左返回 UP 列时，优先落回当前选中的 UP 标签，而非几何位置最近的第一个 UP
+                    if (idx >= 0 && getColumns() > 0 && idx % getColumns() == 0) {
+                        DynamicScreen.this.focusSelectedUpTag();
+                        return true;
+                    }
+                }
+                return super.dispatchKeyEvent(e);
+            }
         };
+    }
+
+    private void focusSelectedUpTag() {
+        if (upViews.isEmpty()) return;
+        int target = (selectedUpIdx >= 0 && selectedUpIdx < upViews.size()) ? selectedUpIdx : 0;
+        upViews.get(target).requestFocus();
     }
 
     private StateListDrawable upBg() {

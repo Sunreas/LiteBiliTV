@@ -27,6 +27,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -37,6 +38,7 @@ import com.litebili.tv.core.DanmakuItem;
 import com.litebili.tv.core.Dbg;
 import com.litebili.tv.core.HistoryStore;
 import com.litebili.tv.core.Http;
+import com.litebili.tv.core.Img;
 import com.litebili.tv.core.Mp4Muxer;
 import com.litebili.tv.core.Prefs;
 import com.litebili.tv.core.Ui;
@@ -1368,7 +1370,8 @@ public class PlayerActivity extends Activity {
                         danmaku.setPlayState(currentPos(), true);
                         saveHistory(currentPos() / 1000, false);
                         if ("local".equals(tag)) Prefs.putInt("mux_variant", muxVariant);
-                        if (!ctrlVisible) showCtrl(true, true); else resetHideTimer();
+                        // 快进/缓冲恢复后只刷新进度，不主动弹出控制栏、不把焦点抢到底部按钮
+                        if (ctrlVisible) resetHideTimer();
                     } else if (state == Player.STATE_ENDED) {
                         onMpCompletion();
                     } else if (state == Player.STATE_BUFFERING) {
@@ -1449,7 +1452,8 @@ public class PlayerActivity extends Activity {
         updateProgress(currentPos(), totalMs());
         danmaku.setPlayState(currentPos(), isPlaying());
         saveHistory(currentPos() / 1000, false);
-        if (!ctrlVisible) showCtrl(true, true); else resetHideTimer();
+        // seek/重备完成不主动弹出控制栏，避免连续快进时焦点被打断到底部按钮上
+        if (ctrlVisible) resetHideTimer();
     }
 
     private void onMpCompletion() {
@@ -2134,17 +2138,84 @@ public class PlayerActivity extends Activity {
 
     private void openRelatedPanel() {
         if (related.isEmpty()) { Ui.toast(this, "相关推荐还在加载中"); return; }
-        List<String> labels = new ArrayList<String>();
-        for (Video v : related) {
-            labels.add(Utils.ellipsis(v.title, 24) + "\n" + v.author + "  ·  " + v.durStr());
-        }
         final List<Video> list = new ArrayList<Video>(related);
-        openPanel("相关推荐", labels, 0, new PanelCb() {
+        openVideoCoverPanel("相关推荐", list, new PanelCb() {
             @Override public void onPick(int index) {
                 if (index < 0 || index >= list.size()) return;
                 playNewVideo(list.get(index));
             }
         });
+    }
+
+    /** 带封面缩略图的视频列表面板（用于相关推荐） */
+    private void openVideoCoverPanel(String title, final List<Video> items, final PanelCb cb) {
+        if (errorShowing || items == null || items.isEmpty()) return;
+        View cur = getCurrentFocus();
+        if (!panelOpen) panelReturnFocus = (cur != null && hasCtrlFocus()) ? cur : (lastCtrlBtn != null ? lastCtrlBtn : btnPlay);
+        panelOpen = true;
+        H.removeCallbacks(hideTask);
+        ctrlLayer.setVisibility(View.GONE);
+        ctrlVisible = false;
+        panelTitle.setText(title);
+        panelList.removeAllViews();
+        lastPanelRow = null;
+
+        int cw = Ui.u(164), ch = Ui.u(92);
+        for (int i = 0; i < items.size(); i++) {
+            final int idx = i;
+            Video v = items.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setBackground(Ui.focusBg());
+            row.setPadding(Ui.u(16), Ui.u(12), Ui.u(16), Ui.u(12));
+
+            android.widget.ImageView iv = new android.widget.ImageView(this);
+            iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+            iv.setBackground(Ui.round(Ui.CARD, 8));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(cw, ch);
+            row.addView(iv, ilp);
+            Img.load(iv, v.cover, cw, ch, 80);
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            TextView tvTitle = Ui.text(this, v.title, 20, Ui.WHITE);
+            tvTitle.setMaxLines(2);
+            tvTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            textCol.addView(tvTitle, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+            TextView tvMeta = Ui.text(this, v.author + "  ·  " + v.durStr(), 17, Ui.SUB);
+            tvMeta.setSingleLine(true);
+            tvMeta.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            mlp.topMargin = Ui.u(8);
+            textCol.addView(tvMeta, mlp);
+
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            tlp.leftMargin = Ui.u(16);
+            row.addView(textCol, tlp);
+
+            row.setTag(tvTitle);
+            Ui.focusable(row);
+            row.setClickable(true);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) { cb.onPick(idx); }
+            });
+            row.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override public void onFocusChange(View view, boolean has) {
+                    if (has) lastPanelRow = view;
+                    Object tag = view.getTag();
+                    if (tag instanceof TextView) ((TextView) tag).setTextColor(has ? Ui.PINK : Ui.WHITE);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = Ui.u(10);
+            panelList.addView(row, lp);
+        }
+        panel.setVisibility(View.VISIBLE);
+        if (panelList.getChildCount() > 0) panelList.getChildAt(0).requestFocus();
     }
 
     private void playNewVideo(Video v) {

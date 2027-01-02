@@ -22,7 +22,7 @@
 | 版本 | 下载方式 | 说明 |
 |---|---|---|
 | **最新版（推荐）** | [前往 Releases 下载最新 APK](https://github.com/Sunreas/LiteBiliTV/releases/latest) | 每个 Release 下方 `Assets` 中的 `.apk` 附件 |
-| **当前版本** | [LiteBiliTV-1.4.4.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.4/LiteBiliTV-1.4.4.apk) | v1.4.4（versionCode 32，约 0.68 MB） |
+| **当前版本** | [LiteBiliTV-1.4.5.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.5/LiteBiliTV-1.4.5.apk) | v1.4.5（versionCode 33，约 0.68 MB） |
 | **历史版本** | [仓库 `apk/` 目录](https://github.com/Sunreas/LiteBiliTV/tree/main/apk) 或 [Releases 归档](https://github.com/Sunreas/LiteBiliTV/releases) | 所有历史安装包均保留，可随时回退 |
 
 **安装步骤（U 盘最简单）：**
@@ -30,7 +30,7 @@
 2. 也可以用 ADB 安装：
    ```bash
    adb connect 设备IP:5555
-   adb install -r LiteBiliTV-1.4.4.apk
+   adb install -r LiteBiliTV-1.4.5.apk
    ```
 3. 所有版本**签名一致，直接覆盖安装即可**，登录状态、观看记录与设置都会保留。
 4. 以后升级无需再插 U 盘：在 **「我的 → 检查更新」** 即可自动检测、下载并安装新版本。
@@ -135,6 +135,11 @@
 ## 更新记录
 
 各版本的 APK 安装包与「**增加了什么 / 优化了什么 / 删减了什么**」分类说明均在 [GitHub Releases](https://github.com/Sunreas/LiteBiliTV/releases) 发布；应用内 **「我的 → 更新日志」** 也会实时拉取该页面内容。下方为相同版本的简要归档。
+
+### v1.4.5
+- 新增：播放结束/控制栏打开的「相关推荐」列表项改为带视频封面缩略图（左图右文：封面 + 两行标题 + UP 主与时长），遥控器聚焦时标题高亮粉色。
+- 优化：动态页从右侧视频第 1 列按左键回到 UP 主列表时，自动优先落回当前已选中的 UP 标签上（而非默认跳到列表顶部或几何位置最近的 UP），方便接着上下切换其他 UP；连续按右键快进不再因缓冲恢复而弹出控制栏、焦点不再被打断到底部播放参数按钮上。
+- 删减：移除播放器在 STATE_READY / onMpPrepared（seek 或重备完成）时自动 `showCtrl(true, true)` 弹出控制栏并抢焦点的逻辑（首次进播放器与用户主动按 OK/方向键呼出控制栏不受影响）。
 
 ### v1.4.4
 - 新增：动态页 UP 列按右键进入视频列表时，固定跳到第 1 行第 1 个视频卡片（不再按当前 UP 行的高度跳到中间行）。

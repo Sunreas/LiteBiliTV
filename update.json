@@ -1,6 +1,6 @@
 {
-  "versionCode": 32,
-  "versionName": "1.4.4",
-  "notes": "R8 无混淆死代码裁剪让 APK 从 2.08MB 缩至约 0.68MB（缩小 67%）；修复左侧选热门按 OK 后焦点乱跳；动态 UP 按右键固定跳到第 1 行第 1 个视频卡片",
-  "apk": "apk/LiteBiliTV-1.4.4.apk"
+  "versionCode": 33,
+  "versionName": "1.4.5",
+  "notes": "相关推荐列表项增加视频封面缩略图；修复连续单击右键快进时弹出控制栏并跳到参数按钮的问题；动态页从视频第1列按左返回UP列时自动落回当前选中的UP标签",
+  "apk": "apk/LiteBiliTV-1.4.5.apk"
 }
