@@ -36,6 +36,7 @@ public abstract class GridScreen extends BaseScreen {
     protected boolean failed = false;
     protected int gen = 0;
     private long lastFailAt = 0;
+    private int autoFillCount = 0;
 
     protected GridScreen(MainActivity a) {
         super(a);
@@ -83,6 +84,8 @@ public abstract class GridScreen extends BaseScreen {
         if (!started) {
             started = true;
             reload();
+        } else {
+            scheduleAutoFill();
         }
     }
 
@@ -103,6 +106,7 @@ public abstract class GridScreen extends BaseScreen {
         hasMore = true;
         failed = false;
         lastFailAt = 0;
+        autoFillCount = 0;
         grid.addVideos(new ArrayList<Video>(), true);
         grid.clearFooter();
         grid.scrollTo(0, 0);
@@ -157,6 +161,23 @@ public abstract class GridScreen extends BaseScreen {
         else grid.setFooter("— 已经到底啦 —", true);
         page = p + 1;
         if (p == 1 && act.isTop(this) && canAutoFocus()) grid.focusCard(0);
+        scheduleAutoFill();
+    }
+
+    /** 首屏内容未铺满（如 APP 推荐每批仅 10 条=2 行）时自动续拉下一批补齐，无需用户先挪焦点；上限 3 批防死循环 */
+    private void scheduleAutoFill() {
+        if (!hasMore || autoFillCount >= 3) return;
+        final int g = gen;
+        grid.post(new Runnable() {
+            @Override public void run() {
+                if (g != gen || loading || !hasMore || autoFillCount >= 3) return;
+                if (!act.isTop(GridScreen.this)) return;
+                if (grid.isContentShorterThanViewport()) {
+                    autoFillCount++;
+                    loadMore(true);
+                }
+            }
+        });
     }
 
     protected void onFailed(int g, int p, String msg) {

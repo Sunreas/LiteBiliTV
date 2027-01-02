@@ -156,6 +156,14 @@ public class GridView extends ScrollView {
         }
     }
 
+    /** 内容总高度是否尚不足以铺满首屏（含底部一行的余量）。需在本轮布局完成后调用 */
+    public boolean isContentShorterThanViewport() {
+        int viewH = getHeight();
+        if (viewH <= 0) return false;
+        int contentH = col.getHeight() + getPaddingTop() + getPaddingBottom();
+        return contentH <= viewH + Ui.u(160);
+    }
+
     /** 底部提示文字（不可聚焦） */
     public void setFooter(String text, boolean visible) {
         footer.setText(text == null ? "" : text);

@@ -16,8 +16,8 @@ OUT="$ROOT/build"
 DIST="$ROOT/dist"
 KS="$ROOT/litebili.keystore"
 KS_PASS="litebili123"
-VERSION_NAME="1.5.1"
-VERSION_CODE="36"
+VERSION_NAME="1.5.2"
+VERSION_CODE="37"
 
 echo "==> 清理构建目录"
 python - "$OUT" <<'PY'

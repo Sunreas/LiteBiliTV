@@ -458,6 +458,7 @@ public class Api {
                 if (!cg.isEmpty() && !"av".equals(cg)) continue;
                 String cardType = it.optString("card_type", "");
                 if (cardType.startsWith("banner")) continue;
+                if (it.optJSONObject("ad_info") != null) continue;
                 JSONObject pa = it.optJSONObject("player_args");
                 JSONObject args = it.optJSONObject("args");
                 long aid = pa != null ? pa.optLong("aid", 0) : 0;
