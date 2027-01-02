@@ -1,6 +1,6 @@
 {
-  "versionCode": 34,
-  "versionName": "1.4.6",
-  "notes": "修复快进/长按 2 倍速时误触发卡顿自动守护导致画质自动降级的问题（快进与 seek 宽限期内的重缓冲和丢帧不再计入卡顿统计）",
-  "apk": "apk/LiteBiliTV-1.4.6.apk"
+  "versionCode": 35,
+  "versionName": "1.5.0",
+  "notes": "「推荐」细分为「WAP 端推荐」（移动端网页 m.bilibili.com 首页推荐流 wx/hot）和「APP 端推荐」（手机 App 首页推荐流 /x/v2/feed/index）两种来源，顶部标签切换并记忆选择",
+  "apk": "apk/LiteBiliTV-1.5.0.apk"
 }

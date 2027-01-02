@@ -22,7 +22,7 @@
 | 版本 | 下载方式 | 说明 |
 |---|---|---|
 | **最新版（推荐）** | [前往 Releases 下载最新 APK](https://github.com/Sunreas/LiteBiliTV/releases/latest) | 每个 Release 下方 `Assets` 中的 `.apk` 附件 |
-| **当前版本** | [LiteBiliTV-1.4.6.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.6/LiteBiliTV-1.4.6.apk) | v1.4.6（versionCode 34，约 0.68 MB） |
+| **当前版本** | [LiteBiliTV-1.5.0.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.5.0/LiteBiliTV-1.5.0.apk) | v1.5.0（versionCode 35，约 0.68 MB） |
 | **历史版本** | [仓库 `apk/` 目录](https://github.com/Sunreas/LiteBiliTV/tree/main/apk) 或 [Releases 归档](https://github.com/Sunreas/LiteBiliTV/releases) | 所有历史安装包均保留，可随时回退 |
 
 **安装步骤（U 盘最简单）：**
@@ -30,7 +30,7 @@
 2. 也可以用 ADB 安装：
    ```bash
    adb connect 设备IP:5555
-   adb install -r LiteBiliTV-1.4.6.apk
+   adb install -r LiteBiliTV-1.5.0.apk
    ```
 3. 所有版本**签名一致，直接覆盖安装即可**，登录状态、观看记录与设置都会保留。
 4. 以后升级无需再插 U 盘：在 **「我的 → 检查更新」** 即可自动检测、下载并安装新版本。
@@ -135,6 +135,11 @@
 ## 更新记录
 
 各版本的 APK 安装包与「**增加了什么 / 优化了什么 / 删减了什么**」分类说明均在 [GitHub Releases](https://github.com/Sunreas/LiteBiliTV/releases) 发布；应用内 **「我的 → 更新日志」** 也会实时拉取该页面内容。下方为相同版本的简要归档。
+
+### v1.5.0
+- 新增：「推荐」频道细分为「WAP 端推荐」和「APP 端推荐」两种来源，顶部标签栏按 OK 即可切换，并记忆上次选择的来源（`Prefs` 持久化）。
+- WAP 端推荐走官方移动端网页 `m.bilibili.com` 首页推荐流接口 `/x/web-interface/wx/hot`（每页 20 条，无需 WBI 签名，封面字段 `pic`，自带 `bvid`）；APP 端推荐走官方手机 App 首页推荐流接口 `app.bilibili.com/x/v2/feed/index`（公开 appkey MD5 签名，每页约 10 条普通视频，过滤广告/横幅，使用新版纯本地位运算 `av2bv` 将长 aid 换算为 `bvid`，无需网络额外查询）。
+- 删减：推荐频道不再固定只拉取 PC 网页版 `feed/rcmd` 单一来源（切换标签后选择框留在来源标签上）。
 
 ### v1.4.6
 - 优化：修复快进视频时触发「卡顿自动守护」导致画质被自动降级的问题——用户主动快进/快退、长按 2 倍速快进期间以及快进结束后的 5~6 秒宽限期内产生的重新缓冲与解码器 flush 丢帧不再计入卡顿统计，只统计真正自然播放时的卡顿。

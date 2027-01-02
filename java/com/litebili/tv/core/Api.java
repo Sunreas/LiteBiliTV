@@ -335,6 +335,195 @@ public class Api {
         return list;
     }
 
+    private static final String WAP_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile/15E148 Safari/604.1";
+    private static final String APP_UA_HD = "Mozilla/5.0 BiliDroid/6.80.0 (bbcallen@gmail.com) os/android model/Pixel 6 mobi_app/android build/6800300 channel/bili innerVer/6800300 osVer/13 network/2";
+    private static final String APP_KEY_AN = "1d8b6e7d45233436";
+    private static final String APP_SEC_AN = "560c52ccd288fed045859ed18bffd973";
+
+    /** 带自定义 UA/Referer 的 JSON GET（App/WAP 推荐需要各自的端特征头，避免被 CDN/API 误判端类型） */
+    private static JSONObject getJsonWithHeader(String url, String ua, String referer, boolean withCookie) throws IOException {
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(12000);
+            c.setInstanceFollowRedirects(true);
+            c.setUseCaches(false);
+            c.setRequestMethod("GET");
+            c.setRequestProperty("User-Agent", ua);
+            c.setRequestProperty("Referer", referer);
+            c.setRequestProperty("Accept", "application/json, text/plain, */*");
+            c.setRequestProperty("Accept-Encoding", "identity");
+            if (withCookie) {
+                String ck = Http.cookieHeader();
+                if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);
+            }
+            int code = c.getResponseCode();
+            java.io.InputStream is = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+            byte[] b = is == null ? new byte[0] : Http.readAll(is);
+            if (is != null) try { is.close(); } catch (Exception ignored) { }
+            if (code != 200) throw new IOException("服务器错误 " + code);
+            return new JSONObject(new String(b, "UTF-8"));
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("数据解析失败");
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static void checkCodeOnly(JSONObject o) throws IOException {
+        int code = o.optInt("code", -1);
+        if (code != 0) {
+            String m = o.optString("message", o.optString("msg", "请求失败"));
+            throw new Core.ApiError(code, (m == null || m.isEmpty() ? "请求失败" : m));
+        }
+    }
+
+    /**
+     * WAP 端推荐（官方移动端网页 m.bilibili.com 首页推荐流接口 /x/web-interface/wx/hot）。
+     * 无需 WBI 签名，每页 ps=20；返回 data 为 JSONArray，封面字段为 pic，author 为对象，自带 bvid。
+     */
+    public static List<Video> recommendWap(int page) throws IOException {
+        int pn = Math.max(1, page);
+        JSONObject o = getJsonWithHeader(API + "/x/web-interface/wx/hot?ps=20&pn=" + pn,
+                WAP_UA, "https://m.bilibili.com/", true);
+        checkCodeOnly(o);
+        JSONArray arr = o.optJSONArray("data");
+        ArrayList<Video> list = new ArrayList<Video>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                Video v = new Video();
+                v.bvid = it.optString("bvid", "");
+                v.aid = it.optLong("aid", 0);
+                v.title = Utils.stripHtml(it.optString("title", ""));
+                v.cover = Utils.normalizePic(it.optString("pic", it.optString("cover", "")));
+                v.durationSec = it.optLong("duration", 0);
+                v.pubdate = it.optLong("pubdate", 0);
+                JSONObject au = it.optJSONObject("author");
+                if (au != null) {
+                    v.author = au.optString("name", "");
+                    v.mid = au.optLong("mid", 0);
+                }
+                JSONObject st = it.optJSONObject("stat");
+                if (st != null) {
+                    v.play = st.optLong("view", st.optLong("play", 0));
+                    v.danmaku = st.optLong("danmaku", 0);
+                }
+                if (v.bvid.isEmpty()) continue;
+                if (!seen.add(v.bvid)) continue;
+                list.add(v);
+            }
+        }
+        return list;
+    }
+
+    /**
+     * APP 端推荐（官方手机 App 首页推荐流接口 app.bilibili.com/x/v2/feed/index）。
+     * 采用公开 android appkey 做 MD5 参数签名（无需 App access_key 即可返回个性化推荐池内容），
+     * 一页约 10 条 card_goto=av 的普通视频；条目不返回 bvid，使用新版 AV→BV 编码在本地无网络换算。
+     */
+    public static List<Video> recommendApp(int page) throws IOException {
+        int idx = Math.max(0, page - 1);
+        java.util.TreeMap<String, String> params = new java.util.TreeMap<String, String>();
+        params.put("appkey", APP_KEY_AN);
+        params.put("build", "6800300");
+        params.put("idx", String.valueOf(idx));
+        params.put("mobi_app", "android");
+        params.put("platform", "android");
+        params.put("pull", idx == 0 ? "true" : "false");
+        params.put("ts", String.valueOf(System.currentTimeMillis() / 1000));
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : params.entrySet()) {
+            if (sb.length() > 0) sb.append('&');
+            sb.append(e.getKey()).append('=').append(e.getValue());
+        }
+        String sign = Utils.md5(sb.toString() + APP_SEC_AN);
+        String url = "https://app.bilibili.com/x/v2/feed/index?" + sb.toString() + "&sign=" + sign;
+        JSONObject o = getJsonWithHeader(url, APP_UA_HD, "https://app.bilibili.com", false);
+        checkCodeOnly(o);
+        JSONObject data = o.optJSONObject("data");
+        JSONArray arr = data == null ? null : data.optJSONArray("items");
+        ArrayList<Video> list = new ArrayList<Video>();
+        java.util.HashSet<String> seen = new java.util.HashSet<String>();
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it == null) continue;
+                String cg = it.optString("card_goto", it.optString("goto", ""));
+                if (!cg.isEmpty() && !"av".equals(cg)) continue;
+                String cardType = it.optString("card_type", "");
+                if (cardType.startsWith("banner")) continue;
+                JSONObject pa = it.optJSONObject("player_args");
+                JSONObject args = it.optJSONObject("args");
+                long aid = pa != null ? pa.optLong("aid", 0) : 0;
+                if (aid <= 0 && args != null) aid = args.optLong("aid", 0);
+                if (aid <= 0) {
+                    try { aid = Long.parseLong(it.optString("param", "0").trim()); } catch (Exception ignored) { }
+                }
+                if (aid <= 0) continue;
+                String bvid = it.optString("bvid", "");
+                if (bvid.isEmpty()) bvid = av2bv(aid);
+                Video v = new Video();
+                v.aid = aid;
+                v.bvid = bvid;
+                v.cid = pa != null ? pa.optLong("cid", 0) : 0;
+                v.title = Utils.stripHtml(it.optString("title", ""));
+                v.cover = Utils.normalizePic(it.optString("cover", ""));
+                long dur = pa != null ? pa.optLong("duration", 0) : 0;
+                if (dur <= 0) dur = Utils.parseDur(it.optString("cover_right_text", "0:0"));
+                v.durationSec = dur;
+                if (v.title.isEmpty() || v.cover.isEmpty()) continue;
+                if (args != null) {
+                    v.author = args.optString("up_name", "");
+                    v.mid = args.optLong("up_id", 0);
+                }
+                v.play = parseCount(it.optString("cover_left_text_1", ""));
+                v.danmaku = parseCount(it.optString("cover_left_text_2", ""));
+                if (!seen.add(v.bvid)) continue;
+                list.add(v);
+            }
+        }
+        return list;
+    }
+
+    private static long parseCount(String text) {
+        if (text == null) return 0;
+        String s = text.trim().replace(",", "");
+        if (s.isEmpty()) return 0;
+        double mult = 1.0;
+        if (s.endsWith("万")) { mult = 10000.0; s = s.substring(0, s.length() - 1); }
+        else if (s.endsWith("亿")) { mult = 100000000.0; s = s.substring(0, s.length() - 1); }
+        StringBuilder num = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if ((ch >= '0' && ch <= '9') || (ch == '.' && num.indexOf(".") < 0)) num.append(ch);
+        }
+        if (num.length() == 0) return 0;
+        try { return (long) (Double.parseDouble(num.toString()) * mult); } catch (Exception e) { return 0; }
+    }
+
+    /** 新版 AV 号转 BV 号（适配 17 位长 aid 号段），纯本地位运算无需网络请求 */
+    public static String av2bv(long aid) {
+        final long xorCode = 23442827791579L;
+        final long maxAid = 1L << 51;
+        final String chars = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf";
+        char[] b = {'B', 'V', '1', '0', '0', '0', '0', '0', '0', '0', '0', '0'};
+        int i = 11;
+        long tmp = (maxAid | aid) ^ xorCode;
+        while (tmp > 0 && i >= 0) {
+            b[i--] = chars.charAt((int) (tmp % 58));
+            tmp /= 58;
+        }
+        char t = b[3]; b[3] = b[9]; b[9] = t;
+        t = b[4]; b[4] = b[7]; b[7] = t;
+        return new String(b);
+    }
+
     public static List<Video> popular(int pn) throws IOException {
         ensureBuvid();
         JSONObject d = check(Http.getJson(API + "/x/web-interface/popular?pn=" + pn + "&ps=20"));
