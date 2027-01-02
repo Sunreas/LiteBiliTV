@@ -22,7 +22,7 @@
 | 版本 | 下载方式 | 说明 |
 |---|---|---|
 | **最新版（推荐）** | [前往 Releases 下载最新 APK](https://github.com/Sunreas/LiteBiliTV/releases/latest) | 每个 Release 下方 `Assets` 中的 `.apk` 附件 |
-| **当前版本** | [LiteBiliTV-1.4.5.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.5/LiteBiliTV-1.4.5.apk) | v1.4.5（versionCode 33，约 0.68 MB） |
+| **当前版本** | [LiteBiliTV-1.4.6.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.4.6/LiteBiliTV-1.4.6.apk) | v1.4.6（versionCode 34，约 0.68 MB） |
 | **历史版本** | [仓库 `apk/` 目录](https://github.com/Sunreas/LiteBiliTV/tree/main/apk) 或 [Releases 归档](https://github.com/Sunreas/LiteBiliTV/releases) | 所有历史安装包均保留，可随时回退 |
 
 **安装步骤（U 盘最简单）：**
@@ -30,7 +30,7 @@
 2. 也可以用 ADB 安装：
    ```bash
    adb connect 设备IP:5555
-   adb install -r LiteBiliTV-1.4.5.apk
+   adb install -r LiteBiliTV-1.4.6.apk
    ```
 3. 所有版本**签名一致，直接覆盖安装即可**，登录状态、观看记录与设置都会保留。
 4. 以后升级无需再插 U 盘：在 **「我的 → 检查更新」** 即可自动检测、下载并安装新版本。
@@ -135,6 +135,10 @@
 ## 更新记录
 
 各版本的 APK 安装包与「**增加了什么 / 优化了什么 / 删减了什么**」分类说明均在 [GitHub Releases](https://github.com/Sunreas/LiteBiliTV/releases) 发布；应用内 **「我的 → 更新日志」** 也会实时拉取该页面内容。下方为相同版本的简要归档。
+
+### v1.4.6
+- 优化：修复快进视频时触发「卡顿自动守护」导致画质被自动降级的问题——用户主动快进/快退、长按 2 倍速快进期间以及快进结束后的 5~6 秒宽限期内产生的重新缓冲与解码器 flush 丢帧不再计入卡顿统计，只统计真正自然播放时的卡顿。
+- 删减：不再把用户连续 seek（如连按右键快进）引起的重缓冲次数累加进「12 秒内频繁重缓冲」判定条件（功能无删减）。
 
 ### v1.4.5
 - 新增：播放结束/控制栏打开的「相关推荐」列表项改为带视频封面缩略图（左图右文：封面 + 两行标题 + UP 主与时长），遥控器聚焦时标题高亮粉色。

@@ -507,6 +507,7 @@ public class PlayerActivity extends Activity {
         if (exo == null && Build.VERSION.SDK_INT < 23) { Ui.toast(this, "当前系统不支持倍速快进"); return; }
         savedFFSpeed = speed;
         holdFF = true;
+        resetSmoothStats(6000);
         if (!isPlaying()) {
             if (exo != null) exo.setPlayWhenReady(true);
             else try { mp.start(); } catch (Throwable ignored) { }
@@ -525,6 +526,7 @@ public class PlayerActivity extends Activity {
     private void stopHoldFF() {
         if (!holdFF) return;
         holdFF = false;
+        resetSmoothStats(5000);
         float restore = savedFFSpeed;
         try {
             if (exo != null && prepared) exo.setPlaybackParameters(new PlaybackParameters(restore));
@@ -1330,11 +1332,14 @@ public class PlayerActivity extends Activity {
                     // 兼容累计值/批次增量两种语义，算出本次新增丢帧数
                     // PlaybackStatsListener 源码证实参数为累计丢帧数（putfield 赋值），直接取差值
                     int delta;
+                    boolean ignore;
                     synchronized (PlayerActivity.this) {
                         delta = Math.max(0, droppedFrames - lastDropCum);
                         lastDropCum = droppedFrames;
+                        // seek/2倍速快进期间及宽限期内的丢帧只推进基线，绝不当成卡顿计入统计
+                        ignore = holdFF || SystemClock.uptimeMillis() < smoothIgnoreUntil;
                     }
-                    if (delta <= 0) return;
+                    if (delta <= 0 || ignore) return;
                     final int fd = delta;
                     H.post(new Runnable() { @Override public void run() { onVideoDrops(fd); } });
                 }
@@ -1710,6 +1715,8 @@ public class PlayerActivity extends Activity {
 
     private void seekBy(long delta) {
         if (exo == null && (mp == null || !prepared)) return;
+        // 主动快进/快退引起的重新缓冲与解码器 flush 丢帧不计入卡顿守护（宽限 6 秒）
+        resetSmoothStats(6000);
         long total = totalMs();
         long pos = currentPos() + delta;
         if (pos < 0) pos = 0;
@@ -2050,9 +2057,18 @@ public class PlayerActivity extends Activity {
     private int rbCountInWindow = 0;
     private int smoothFallbackCount = 0;
     private long lastSmoothFallbackAt = 0;
+    /** 卡顿统计宽限期截止时间（uptimeMillis）：主动快进、长按2倍速及其刚结束期间不计入卡顿降档守护 */
+    private long smoothIgnoreUntil = 0;
+
+    private void resetSmoothStats(long ignoreMs) {
+        dropWindowStart = 0; droppedInWindow = 0;
+        rbWindowStart = 0; rbCountInWindow = 0;
+        smoothIgnoreUntil = SystemClock.uptimeMillis() + ignoreMs;
+    }
 
     private void onVideoDrops(int delta) {
         if (dead || !prepared || holdFF || !isPlaying() || exo == null) return;
+        if (SystemClock.uptimeMillis() < smoothIgnoreUntil) return;
         long now = SystemClock.uptimeMillis();
         if (now - dropWindowStart > 4000) { dropWindowStart = now; droppedInWindow = 0; }
         droppedInWindow += delta;
@@ -2067,7 +2083,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void onMidRebuffer() {
-        if (dead || holdFF) return;
+        if (dead || holdFF || SystemClock.uptimeMillis() < smoothIgnoreUntil) return;
         long now = SystemClock.uptimeMillis();
         if (now - rbWindowStart > 12000) { rbWindowStart = now; rbCountInWindow = 0; }
         rbCountInWindow++;
@@ -2078,7 +2094,7 @@ public class PlayerActivity extends Activity {
 
     /** 高帧率/高码率卡顿时自动切到更顺滑的档位（优先 1080P 普通 30fps，其次次低档位），保留当前播放进度 */
     private void triggerSmoothFallback(String reason) {
-        if (dead || holdFF || !prepared) return;
+        if (dead || holdFF || !prepared || SystemClock.uptimeMillis() < smoothIgnoreUntil) return;
         long now = SystemClock.uptimeMillis();
         if (now - lastSmoothFallbackAt < 20000) return; // 冷却 20s，避免连续抖动
         if (now - lastSmoothFallbackAt > 60000) smoothFallbackCount = 0;

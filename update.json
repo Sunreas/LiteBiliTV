@@ -1,6 +1,6 @@
 {
-  "versionCode": 33,
-  "versionName": "1.4.5",
-  "notes": "相关推荐列表项增加视频封面缩略图；修复连续单击右键快进时弹出控制栏并跳到参数按钮的问题；动态页从视频第1列按左返回UP列时自动落回当前选中的UP标签",
-  "apk": "apk/LiteBiliTV-1.4.5.apk"
+  "versionCode": 34,
+  "versionName": "1.4.6",
+  "notes": "修复快进/长按 2 倍速时误触发卡顿自动守护导致画质自动降级的问题（快进与 seek 宽限期内的重缓冲和丢帧不再计入卡顿统计）",
+  "apk": "apk/LiteBiliTV-1.4.6.apk"
 }
