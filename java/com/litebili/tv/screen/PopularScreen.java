@@ -14,7 +14,7 @@ public class PopularScreen extends GridScreen {
     @Override protected void fetch(int page, final Core.Done<P> done, final Core.Fail fail) {
         Core.async(() -> {
             List<Video> l = Api.popular(page);
-            return new P(l, l.size() >= 15);
+            return new P(l, !l.isEmpty());
         }, done, fail);
     }
 

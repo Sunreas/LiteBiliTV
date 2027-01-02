@@ -1,6 +1,6 @@
 {
-  "versionCode": 37,
-  "versionName": "1.5.2",
-  "notes": "修复 APP 推荐首屏只有 2 行时第 3 行不加载的问题：首屏内容未铺满时自动续拉下一批补齐第 3、4 行，并增加广告卡片过滤",
-  "apk": "apk/LiteBiliTV-1.5.2.apk"
+  "versionCode": 38,
+  "versionName": "1.5.3",
+  "notes": "全软件统一卡片显示逻辑：封面图批量整帧一起显示不再一张张蹦；APP 推荐与 WAP 推荐、热门统一为一次整批约 20 条上屏；移除视频卡片焦点缩放残留统一用焦点描边",
+  "apk": "apk/LiteBiliTV-1.5.3.apk"
 }

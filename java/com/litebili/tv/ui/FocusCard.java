@@ -13,7 +13,7 @@ import com.litebili.tv.core.Ui;
 import com.litebili.tv.core.Utils;
 import com.litebili.tv.core.Video;
 
-/** 视频卡片：封面 + 时长角标 + 标题 + UP/播放量；聚焦描边并轻微放大。 */
+/** 视频卡片：封面 + 时长角标 + 标题 + UP/播放量；聚焦描边（与全局控件焦点样式统一，不缩放）。 */
 public class FocusCard extends LinearLayout {
     public final Video video;
     public final ImageView image;
@@ -121,9 +121,7 @@ public class FocusCard extends LinearLayout {
         setOnFocusChangeListener(new OnFocusChangeListener() {
             @Override public void onFocusChange(View view, boolean has) {
                 focused = has;
-                // 直接缩放，不做属性动画：弱 CPU 上焦点快速移动时省掉每帧位图重采样
-                setScaleX(has ? 1.045f : 1f);
-                setScaleY(has ? 1.045f : 1f);
+                // 与全局导航/标签/按钮一致：瞬时焦点描边底色 + 标题变色，不做缩放避免不一致与额外重绘
                 title.setTextColor(has ? Ui.PINK : Ui.TEXT);
                 if (has) { if (onFocusAction != null) onFocusAction.run(); }
                 else { if (onBlurAction != null) onBlurAction.run(); }

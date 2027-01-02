@@ -22,7 +22,7 @@
 | 版本 | 下载方式 | 说明 |
 |---|---|---|
 | **最新版（推荐）** | [前往 Releases 下载最新 APK](https://github.com/Sunreas/LiteBiliTV/releases/latest) | 每个 Release 下方 `Assets` 中的 `.apk` 附件 |
-| **当前版本** | [LiteBiliTV-1.5.2.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.5.2/LiteBiliTV-1.5.2.apk) | v1.5.2（versionCode 37，约 0.68 MB） |
+| **当前版本** | [LiteBiliTV-1.5.3.apk 直链](https://github.com/Sunreas/LiteBiliTV/releases/download/v1.5.3/LiteBiliTV-1.5.3.apk) | v1.5.3（versionCode 38，约 0.68 MB） |
 | **历史版本** | [仓库 `apk/` 目录](https://github.com/Sunreas/LiteBiliTV/tree/main/apk) 或 [Releases 归档](https://github.com/Sunreas/LiteBiliTV/releases) | 所有历史安装包均保留，可随时回退 |
 
 **安装步骤（U 盘最简单）：**
@@ -30,7 +30,7 @@
 2. 也可以用 ADB 安装：
    ```bash
    adb connect 设备IP:5555
-   adb install -r LiteBiliTV-1.5.2.apk
+   adb install -r LiteBiliTV-1.5.3.apk
    ```
 3. 所有版本**签名一致，直接覆盖安装即可**，登录状态、观看记录与设置都会保留。
 4. 以后升级无需再插 U 盘：在 **「我的 → 检查更新」** 即可自动检测、下载并安装新版本。
@@ -135,6 +135,11 @@
 ## 更新记录
 
 各版本的 APK 安装包与「**增加了什么 / 优化了什么 / 删减了什么**」分类说明均在 [GitHub Releases](https://github.com/Sunreas/LiteBiliTV/releases) 发布；应用内 **「我的 → 更新日志」** 也会实时拉取该页面内容。下方为相同版本的简要归档。
+
+### v1.5.3
+- 优化：全软件统一封面图片显示逻辑——`Img` 层新增批量整帧合并揭示，同一批异步下载完成的封面在同一个主线程循环集中贴出（合并为同一帧一次重绘），不再一张张乱序蹦出；内存命中图即时同步显示，整批等待设超时上限避免弱网死等。
+- 优化：APP 推荐与 WAP 推荐、热门统一为「一次整批约 20 条」上屏（后台先合并多个子请求并去重后再返回），不再先出 2 行再补 2 行。
+- 删减：移除视频卡片 `FocusCard` 残留的焦点缩放（`scale 1.045`），与左侧导航、标签、按钮统一使用瞬时焦点描边高亮；统一分页 `hasMore` 判断规则为本批非空即可续翻。
 
 ### v1.5.2
 - 优化：修复 APP 推荐第 1 页只有约 10 条（5 列时仅 2 行、未铺满屏幕）时，焦点还在左侧标签栏导致第 3 行迟迟不加载的问题——现在首屏内容高度不足时会自动续拉下一批把第 3、4 行补齐（上限 3 批防死循环），从其他频道切回时也会自动检查补足。

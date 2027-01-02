@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.LruCache;
 import android.widget.ImageView;
 
@@ -84,21 +85,26 @@ public class Img {
         iv.setTag(key);
         Bitmap b = mem.get(key);
         if (b != null && !b.isRecycled()) {
+            // 内存命中：立即同步贴出，同一批命中图在同一帧全部显示
             iv.setImageBitmap(b);
             return;
         }
         iv.setImageDrawable(null);
         boolean first = false;
         synchronized (WAITERS) {
-            java.util.ArrayList<ImageView> list = WAITERS.get(key);
+            ArrayList<ImageView> list = WAITERS.get(key);
             if (list == null) {
-                list = new java.util.ArrayList<ImageView>();
+                list = new ArrayList<ImageView>();
                 WAITERS.put(key, list);
                 first = true;
             }
             if (!list.contains(iv)) list.add(iv);
         }
         if (!first) return;
+        synchronized (BATCH_LOCK) {
+            if (inflightTasks == 0) batchStartAt = SystemClock.uptimeMillis();
+            inflightTasks++;
+        }
         try {
             pool.execute(new Task(priority, new Runnable() {
                 @Override public void run() {
@@ -110,26 +116,78 @@ public class Img {
                     } finally {
                         ArrayList<ImageView> targets;
                         synchronized (WAITERS) { targets = WAITERS.remove(key); }
-                        if (bm != null && targets != null && !targets.isEmpty()) {
-                            final Bitmap fb = bm;
-                            MAIN.post(new Runnable() {
-                                @Override public void run() {
-                                    for (int i = 0; i < targets.size(); i++) {
-                                        ImageView v = targets.get(i);
-                                        if (v != null && key.equals(v.getTag()) && v.getParent() != null) {
-                                            v.setImageBitmap(fb);
-                                        }
-                                    }
-                                }
-                            });
-                        }
+                        onTaskFinished(key, bm, targets);
                     }
                 }
             }));
         } catch (Throwable t) {
             synchronized (WAITERS) { WAITERS.remove(key); }
+            onTaskFinished(key, null, null);
         }
     }
+
+    // ---------------- 统一批量整帧揭示：同一批异步图片合并到一次主线程循环贴出 ----------------
+    private static final Object BATCH_LOCK = new Object();
+    private static final ArrayList<ReadyItem> READY_LIST = new ArrayList<ReadyItem>();
+    private static int inflightTasks = 0;
+    private static long batchStartAt = 0;
+    private static boolean flushPosted = false;
+    private static final long MAX_BATCH_WAIT_MS = 520;
+
+    private static final class ReadyItem {
+        final String key;
+        final Bitmap bm;
+        final ArrayList<ImageView> targets;
+        ReadyItem(String k, Bitmap b, ArrayList<ImageView> t) { key = k; bm = b; targets = t; }
+    }
+
+    private static void onTaskFinished(String key, Bitmap bm, ArrayList<ImageView> targets) {
+        synchronized (BATCH_LOCK) {
+            if (bm != null && targets != null && !targets.isEmpty()) {
+                READY_LIST.add(new ReadyItem(key, bm, targets));
+            }
+            inflightTasks = Math.max(0, inflightTasks - 1);
+            postFlushLocked();
+        }
+    }
+
+    private static void postFlushLocked() {
+        if (!flushPosted) {
+            flushPosted = true;
+            MAIN.postDelayed(FLUSH_TASK, 40);
+        }
+    }
+
+    private static final Runnable FLUSH_TASK = new Runnable() {
+        @Override public void run() {
+            ArrayList<ReadyItem> batch;
+            synchronized (BATCH_LOCK) {
+                flushPosted = false;
+                long now = SystemClock.uptimeMillis();
+                boolean allDone = (inflightTasks == 0);
+                boolean timeout = (!READY_LIST.isEmpty() && now - batchStartAt >= MAX_BATCH_WAIT_MS);
+                if (allDone || timeout) {
+                    batch = new ArrayList<ReadyItem>(READY_LIST);
+                    READY_LIST.clear();
+                    if (inflightTasks > 0) batchStartAt = now;
+                } else {
+                    batch = null;
+                }
+                if (inflightTasks > 0 || !READY_LIST.isEmpty()) postFlushLocked();
+            }
+            if (batch == null) return;
+            // 同一主线程循环内集中设置：Android 将多次 invalidate 合并为同一帧一次绘制
+            for (int i = 0; i < batch.size(); i++) {
+                ReadyItem rb = batch.get(i);
+                for (int j = 0; j < rb.targets.size(); j++) {
+                    ImageView v = rb.targets.get(j);
+                    if (v != null && rb.key.equals(v.getTag()) && v.getParent() != null) {
+                        v.setImageBitmap(rb.bm);
+                    }
+                }
+            }
+        }
+    };
 
     private static Bitmap loadBitmap(String url, int wPx, int hPx, String key) {
         trimDiskOnce();
