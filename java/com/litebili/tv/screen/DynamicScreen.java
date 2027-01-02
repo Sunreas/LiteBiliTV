@@ -341,7 +341,12 @@ public class DynamicScreen extends GridScreen {
         super.onFailed(g, p, msg);
     }
 
+    /** 动态页禁止网格自动抢焦点：UP 自动切换加载完视频后焦点仍留在 UP 列，方便连续上下挑选 */
+    @Override protected boolean canAutoFocus() {
+        return false;
+    }
+
     @Override public String hint() {
-        return "↑↓ 移到 UP 自动切换右侧   ←/→ 切换 UP 列与视频   OK 播放   返回 退出";
+        return "↑↓ 移到 UP 自动换右侧（焦点留在 UP）   ←/→ 切到视频列表   OK 播放   返回 退出";
     }
 }

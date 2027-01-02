@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Log;
@@ -43,6 +44,8 @@ import com.litebili.tv.core.Utils;
 import com.litebili.tv.core.Video;
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.DefaultLoadControl;
+import com.google.android.exoplayer2.DefaultRenderersFactory;
+import com.google.android.exoplayer2.analytics.AnalyticsListener;
 import com.google.android.exoplayer2.PlaybackException;
 import com.google.android.exoplayer2.MediaItem;
 import com.google.android.exoplayer2.PlaybackParameters;
@@ -486,21 +489,19 @@ public class PlayerActivity extends Activity {
 
     // ---------------- 按住右方向键 2 倍速快进 ----------------
     private boolean holdFF = false;
-    private boolean rightDownPending = false;
+    private boolean rightDownHeld = false;
     private float savedFFSpeed = 1f;
     private final Runnable ffStartTask = new Runnable() {
         @Override public void run() { startHoldFF(); }
     };
 
-    /** 判断当前是否处于纯播放画面（不在面板/错误页/底部按钮焦点移动中），允许长按右键快进 */
     private boolean canHoldFF() {
         return !dead && !errorShowing && !panelOpen && !(ctrlVisible && hasCtrlFocus());
     }
 
     private void startHoldFF() {
-        rightDownPending = false;
-        if (holdFF || dead || !canHoldFF()) return;
-        if (!prepared || (exo == null && mp == null)) { Ui.toast(this, "视频准备中，请稍候"); return; }
+        if (holdFF || dead || !rightDownHeld || !canHoldFF()) return;
+        if (!prepared || (exo == null && mp == null)) return;
         if (exo == null && Build.VERSION.SDK_INT < 23) { Ui.toast(this, "当前系统不支持倍速快进"); return; }
         savedFFSpeed = speed;
         holdFF = true;
@@ -537,28 +538,26 @@ public class PlayerActivity extends Activity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
-        // 右方向键：按住 420ms 进入 2 倍速快进（吞掉长按自动重复），松开恢复；轻点仍为快进 10 秒
+        // 严格状态机：DOWN 只处理第一次；550ms 内松开只做一次 +10s，进入 2x 后松开只恢复原速，两者绝不重叠
         if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (e.getAction() == KeyEvent.ACTION_DOWN) {
-                if (!canHoldFF()) { rightDownPending = false; return super.dispatchKeyEvent(e); }
-                if (holdFF) return true;
-                if (e.getRepeatCount() == 0) {
-                    rightDownPending = true;
+                if (!canHoldFF()) {
+                    rightDownHeld = false;
                     H.removeCallbacks(ffStartTask);
-                    H.postDelayed(ffStartTask, 420);
+                    return super.dispatchKeyEvent(e);
                 }
+                if (rightDownHeld || holdFF) return true; // 吞掉一切重复 DOWN
+                rightDownHeld = true;
+                H.removeCallbacks(ffStartTask);
+                H.postDelayed(ffStartTask, 550);
                 return true;
             } else if (e.getAction() == KeyEvent.ACTION_UP) {
                 H.removeCallbacks(ffStartTask);
-                if (holdFF) {
-                    stopHoldFF();
-                    rightDownPending = false;
-                    return true;
-                }
-                if (rightDownPending) {
-                    rightDownPending = false;
-                    if (canHoldFF()) { seekBy(SEEK_STEP); return true; }
-                }
+                boolean wasHeld = rightDownHeld;
+                rightDownHeld = false;
+                if (holdFF) { stopHoldFF(); return true; }
+                if (wasHeld && !dead && !errorShowing && !panelOpen) seekBy(SEEK_STEP);
+                return true;
             }
         }
         if (e.getAction() == KeyEvent.ACTION_DOWN) {
@@ -1040,7 +1039,7 @@ public class PlayerActivity extends Activity {
                     .createMediaSource(MediaItem.fromUri(Uri.parse(vCands.get(0))));
             ProgressiveMediaSource ams = new ProgressiveMediaSource.Factory(af, new DefaultExtractorsFactory())
                     .createMediaSource(MediaItem.fromUri(Uri.parse(aCands.get(0))));
-            startExo(new MergingMediaSource(vms, ams), startPos, "dash");
+            startExo(new MergingMediaSource(true, true, vms, ams), startPos, "dash");
         } catch (Throwable t) {
             Dbg.log("exo dash setup fail " + t);
             onMpError(-100, 0);
@@ -1312,11 +1311,32 @@ public class PlayerActivity extends Activity {
                 tsb.setPreferredVideoMimeType(MimeTypes.VIDEO_H264);
             }
             ts.setParameters(tsb.build());
-            SimpleExoPlayer p = new SimpleExoPlayer.Builder(this)
+            DefaultRenderersFactory renderers = new DefaultRenderersFactory(this);
+            renderers.setEnableDecoderFallback(true);
+            // 异步 MediaCodec 队列：解耦送帧与取帧阻塞，提升高帧率（1080P60）硬解流水线吞吐
+            renderers.forceEnableMediaCodecAsynchronousQueueing();
+            SimpleExoPlayer p = new SimpleExoPlayer.Builder(this, renderers)
                     .setTrackSelector(ts)
                     .setLoadControl(loadControl())
                     .build();
             p.setVideoSurfaceView(surface);
+            p.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+            // 统计丢帧：解码器跟不上 60 帧时 ExoPlayer 会大量丢帧追音频时钟，表现为「一顿一顿然后突然加速」
+            p.addAnalyticsListener(new AnalyticsListener() {
+                @Override public void onDroppedVideoFrames(AnalyticsListener.EventTime eventTime, int droppedFrames, long elapsedMs) {
+                    if (dead) return;
+                    // 兼容累计值/批次增量两种语义，算出本次新增丢帧数
+                    // PlaybackStatsListener 源码证实参数为累计丢帧数（putfield 赋值），直接取差值
+                    int delta;
+                    synchronized (PlayerActivity.this) {
+                        delta = Math.max(0, droppedFrames - lastDropCum);
+                        lastDropCum = droppedFrames;
+                    }
+                    if (delta <= 0) return;
+                    final int fd = delta;
+                    H.post(new Runnable() { @Override public void run() { onVideoDrops(fd); } });
+                }
+            });
             p.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (dead || exo == null) return;
@@ -1353,9 +1373,10 @@ public class PlayerActivity extends Activity {
                         onMpCompletion();
                     } else if (state == Player.STATE_BUFFERING) {
                         showBuffering(true);
-                        Dbg.log("exo rebuffer at pos=" + exo.getCurrentPosition()
-                                + " remainMs=" + (exo.getBufferedPosition() - exo.getCurrentPosition())
-                                + " qn=" + curQn + " tag=" + exoTag);
+                        long bp = exo.getCurrentPosition();
+                        long rem = exo.getBufferedPosition() - bp;
+                        Dbg.log("exo rebuffer at pos=" + bp + " remainMs=" + rem + " qn=" + curQn + " tag=" + exoTag);
+                        if (prepared && !holdFF) onMidRebuffer();
                     }
                 }
 
@@ -1567,7 +1588,7 @@ public class PlayerActivity extends Activity {
     private void releasePlayer() {
         H.removeCallbacks(ffStartTask);
         holdFF = false;
-        rightDownPending = false;
+        rightDownHeld = false;
         H.removeCallbacks(prepTimeout);
         H.removeCallbacks(videoCheck);
         realW = 0;
@@ -1947,6 +1968,7 @@ public class PlayerActivity extends Activity {
         fallbackTried = 0;
         urlAttempt = 0;
         streamRetryRound = 0;
+        smoothFallbackCount = 0;
         showBuffering(true);
         loadPlayurl();
     }
@@ -2011,6 +2033,77 @@ public class PlayerActivity extends Activity {
                 closePanel();
             }
         });
+    }
+
+    // ---------------- 60 帧/高码率卡顿突跳自动守护 ----------------
+    private long dropWindowStart = 0;
+    private int droppedInWindow = 0;
+    private long lastDropLogAt = 0;
+    private int lastDropCum = 0;
+    private long rbWindowStart = 0;
+    private int rbCountInWindow = 0;
+    private int smoothFallbackCount = 0;
+    private long lastSmoothFallbackAt = 0;
+
+    private void onVideoDrops(int delta) {
+        if (dead || !prepared || holdFF || !isPlaying() || exo == null) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - dropWindowStart > 4000) { dropWindowStart = now; droppedInWindow = 0; }
+        droppedInWindow += delta;
+        // 限频打日志（每秒最多 1 条），便于在诊断屏区分「解码丢帧追赶」与「网络缓冲」
+        if (now - lastDropLogAt > 1000) {
+            lastDropLogAt = now;
+            Dbg.log("exo dropFrames +" + (droppedInWindow) + "/4s pos=" + currentPos() + " qn=" + curQn);
+        }
+        if (droppedInWindow >= 45) {
+            triggerSmoothFallback("解码掉帧追赶（4秒丢帧 " + droppedInWindow + "）");
+        }
+    }
+
+    private void onMidRebuffer() {
+        if (dead || holdFF) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - rbWindowStart > 12000) { rbWindowStart = now; rbCountInWindow = 0; }
+        rbCountInWindow++;
+        if (rbCountInWindow >= 3) {
+            triggerSmoothFallback("播放中频繁重新缓冲（12秒内 " + rbCountInWindow + " 次）");
+        }
+    }
+
+    /** 高帧率/高码率卡顿时自动切到更顺滑的档位（优先 1080P 普通 30fps，其次次低档位），保留当前播放进度 */
+    private void triggerSmoothFallback(String reason) {
+        if (dead || holdFF || !prepared) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - lastSmoothFallbackAt < 20000) return; // 冷却 20s，避免连续抖动
+        if (now - lastSmoothFallbackAt > 60000) smoothFallbackCount = 0;
+        if (smoothFallbackCount >= 2) return;
+        int nextQn = -1;
+        if (curQn > 80 && qIdsOrQualityListContains(80)) {
+            nextQn = 80; // 1080P60 / 1080P+ 优先降到普通 1080P30，比降分辨率更保画质
+        } else {
+            for (int i = 0; i < qIds.size(); i++) {
+                int id = qIds.get(i);
+                if (id < curQn && id > nextQn) nextQn = id;
+            }
+        }
+        if (nextQn <= 0 || nextQn >= curQn) return;
+        smoothFallbackCount++;
+        lastSmoothFallbackAt = now;
+        dropWindowStart = 0; droppedInWindow = 0;
+        rbWindowStart = 0; rbCountInWindow = 0;
+        long pos = currentPos();
+        Dbg.log("smoothFallback reason=" + reason + " qn " + curQn + " -> " + nextQn + " at=" + pos);
+        Ui.toast(this, "当前清晰度不够流畅（" + reason + "），已自动切换 " + qualityLabel(nextQn));
+        requestQn = nextQn;
+        startAtMs = pos;
+        lastPosMs = pos;
+        showBuffering(true);
+        loadPlayurl();
+    }
+
+    private boolean qIdsOrQualityListContains(int q) {
+        for (int i = 0; i < qIds.size(); i++) if (qIds.get(i) == q) return true;
+        return false;
     }
 
     private static String speedLabel(float s) {

@@ -166,7 +166,7 @@ public abstract class GridScreen extends BaseScreen {
             failed = true;
             hasMore = true;
             setStatus("加载失败：" + msg + "\n按 OK 键重试", true);
-            if (act.isTop(this)) status.requestFocus();
+            if (act.isTop(this) && canAutoFocus()) status.requestFocus();
         } else {
             lastFailAt = SystemClock.uptimeMillis();
             Ui.toast(act, "加载失败：" + msg);
@@ -174,6 +174,7 @@ public abstract class GridScreen extends BaseScreen {
         }
     }
 
+    /** 子类可覆盖为 false：禁止加载完成/失败时把焦点自动移到右侧卡片或状态条 */
     protected boolean canAutoFocus() {
         return true;
     }

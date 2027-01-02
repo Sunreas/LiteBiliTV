@@ -1,6 +1,6 @@
 {
-  "versionCode": 29,
-  "versionName": "1.4.1",
-  "notes": "修复播放进度条不走；改善 1080P60 顿挫突跳（重缓冲余量提升+断流自动换线按字节续传）；新增按住右方向键 2 倍速快进，松开恢复原倍速",
-  "apk": "apk/LiteBiliTV-1.4.1.apk"
+  "versionCode": 30,
+  "versionName": "1.4.2",
+  "notes": "修复单击右键与长按 2 倍速冲突（0.55s 清晰分界）；新增丢帧/重缓冲自动守护与异步解码提升 60 帧流畅度；动态页切 UP 后焦点留在 UP 列不再跳右侧",
+  "apk": "apk/LiteBiliTV-1.4.2.apk"
 }
